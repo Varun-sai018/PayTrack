@@ -55,6 +55,9 @@ internal:
   api:
     key: ${INTERNAL_API_KEY:paytrack-internal-api-key-2026}
 
+gateway:
+  secret: ${GATEWAY_SECRET:paytrack-internal-gateway-secret-2026}
+
 otp:
   expiration-minutes: 5
 

@@ -1,26 +1,42 @@
 package com.paytrack.auth;
 
+import com.paytrack.auth.dto.ChangePasswordRequest;
+import com.paytrack.auth.dto.ForgotPasswordRequest;
 import com.paytrack.auth.dto.JwtResponse;
+import com.paytrack.auth.dto.ResetPasswordRequest;
+import com.paytrack.auth.dto.UpdateProfileRequest;
 import com.paytrack.auth.dto.KycRequestDto;
 import com.paytrack.auth.dto.KycStatusResponse;
 import com.paytrack.auth.dto.LoginRequest;
+import com.paytrack.auth.dto.MpinVerifyResponse;
 import com.paytrack.auth.dto.RegisterRequest;
+import com.paytrack.auth.dto.ResetPasswordRequest;
+import com.paytrack.auth.dto.SetMpinRequest;
+import com.paytrack.auth.dto.UpdateProfileRequest;
 import com.paytrack.auth.dto.UserDto;
 import com.paytrack.auth.dto.UserLookupResponse;
+import com.paytrack.auth.dto.VerifyMpinRequest;
 import com.paytrack.auth.entity.KycRequest;
+import com.paytrack.auth.entity.PasswordResetToken;
 import com.paytrack.auth.entity.RefreshToken;
 import com.paytrack.auth.entity.User;
 import com.paytrack.auth.event.UserRegisteredEvent;
 import com.paytrack.auth.exception.BusinessException;
 import com.paytrack.auth.exception.ResourceNotFoundException;
 import com.paytrack.auth.repository.KycRequestRepository;
+import com.paytrack.auth.repository.PasswordResetTokenRepository;
 import com.paytrack.auth.repository.RefreshTokenRepository;
 import com.paytrack.auth.repository.UserRepository;
 import com.paytrack.auth.util.JwtUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -31,9 +47,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.LocalDateTime;
+import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
@@ -43,10 +64,21 @@ public class AuthService {
     private final UserRepository userRepository;
     private final KycRequestRepository kycRequestRepository;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtUtil jwtUtil;
     private final RabbitTemplate rabbitTemplate;
+    private final SecureRandom secureRandom = new SecureRandom();
+
+    @Autowired(required = false)
+    private StringRedisTemplate stringRedisTemplate;
+
+    @Value("${paytrack.mpin.max-attempts:5}")
+    private int maxMpinAttempts = 5;
+
+    @Value("${paytrack.mpin.lockout-minutes:15}")
+    private int mpinLockoutMinutes = 15;
 
     @Transactional
     public UserDto register(RegisterRequest registerRequest) {
@@ -70,7 +102,7 @@ public class AuthService {
                 .password(passwordEncoder.encode(registerRequest.getPassword()))
                 .phone(registerRequest.getPhone())
                 .upiId(upiId)
-                .role(registerRequest.getRole() != null ? registerRequest.getRole() : "ROLE_CUSTOMER")
+                .role("ROLE_CUSTOMER")
                 .active(true)
                 .build();
 
@@ -104,10 +136,10 @@ public class AuthService {
         log.info("User login attempt: {}", loginRequest.getEmail());
 
         User user = userRepository.findByEmail(loginRequest.getEmail())
-                .orElseThrow(() -> new BusinessException("User not found"));
+                .orElseThrow(() -> new BadCredentialsException("Invalid email or password"));
 
-        if (user.getAccountStatus() == User.AccountStatus.BLOCKED) {
-            throw new BusinessException("Account is blocked");
+        if (user.getAccountStatus() != User.AccountStatus.ACTIVE || !user.isActive()) {
+            throw new BusinessException("Account is blocked or suspended");
         }
 
         Authentication authentication = authenticationManager.authenticate(
@@ -143,8 +175,8 @@ public class AuthService {
         User user = userRepository.findByUserId(storedToken.getUserId())
                 .orElseThrow(() -> new BusinessException("User not found"));
 
-        if (user.getAccountStatus() == User.AccountStatus.BLOCKED) {
-            throw new BusinessException("Account is blocked");
+        if (user.getAccountStatus() != User.AccountStatus.ACTIVE || !user.isActive()) {
+            throw new BusinessException("Account is blocked or suspended");
         }
 
         return jwtUtil.generateAccessToken(user);
@@ -185,6 +217,12 @@ public class AuthService {
         user.setKycStatus(User.KycStatus.PENDING);
         userRepository.save(user);
 
+        publishAuthNotification("kyc.submitted", Map.of(
+                "userId", user.getUserId(),
+                "docType", kycRequest.getDocType().name(),
+                "docLast4", kycRequest.getDocLast4()
+        ));
+
         return request;
     }
 
@@ -210,6 +248,17 @@ public class AuthService {
         User user = userRepository.findByUpiId(upiId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
+        return convertToLookupResponse(user);
+    }
+
+    public UserLookupResponse lookupUserByUserId(String userId) {
+        User user = userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with userId: " + userId));
+
+        return convertToLookupResponse(user);
+    }
+
+    private UserLookupResponse convertToLookupResponse(User user) {
         String maskedName = maskName(user.getFullName());
 
         return UserLookupResponse.builder()
@@ -221,6 +270,216 @@ public class AuthService {
                 .build();
     }
 
+    @Transactional
+    public UserDto updateProfile(String userId, UpdateProfileRequest request) {
+        User user = userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with userId: " + userId));
+
+        user.setFullName(request.getFullName().trim());
+        if (request.getPhone() != null && !request.getPhone().isBlank()) {
+            String newPhone = request.getPhone().trim();
+            if (!newPhone.equals(user.getPhone())) {
+                if (userRepository.existsByPhone(newPhone)) {
+                    throw new BusinessException("Phone number already exists");
+                }
+                user.setPhone(newPhone);
+            }
+        }
+
+        User saved = userRepository.save(user);
+        log.info("Updated profile for userId: {}", userId);
+        return convertToDto(saved);
+    }
+
+    @Transactional
+    public void changePassword(String userId, ChangePasswordRequest request) {
+        User user = userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with userId: " + userId));
+
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
+            throw new BadCredentialsException("Current password is incorrect");
+        }
+
+        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        userRepository.save(user);
+        publishAuthNotification("security.password.changed", Map.of(
+                "userId", userId,
+                "email", user.getEmail() != null ? user.getEmail() : ""
+        ));
+        log.info("Password updated for userId: {}", userId);
+    }
+
+    @Transactional
+    public UserDto setMpin(String userId, SetMpinRequest request) {
+        User user = userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with userId: " + userId));
+
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
+            throw new BadCredentialsException("Current password is incorrect");
+        }
+
+        String pin = request.getMpin() != null ? request.getMpin().trim() : "";
+        if (!pin.matches("^(\\d{4}|\\d{6})$")) {
+            throw new BusinessException("VALIDATION_ERROR", "Wallet MPIN must be 4 or 6 digits", HttpStatus.BAD_REQUEST);
+        }
+
+        user.setMpinHash(passwordEncoder.encode(pin));
+        User saved = userRepository.save(user);
+        clearMpinLockout(userId);
+        publishAuthNotification("security.mpin.updated", Map.of(
+                "userId", userId,
+                "email", saved.getEmail() != null ? saved.getEmail() : ""
+        ));
+        log.info("Wallet MPIN configured for userId: {}", userId);
+        return convertToDto(saved);
+    }
+
+    public MpinVerifyResponse verifyMpin(String userId, VerifyMpinRequest request) {
+        User user = userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with userId: " + userId));
+
+        if (!user.hasMpin()) {
+            throw new BusinessException(
+                    "MPIN_NOT_SET",
+                    "Please set your Wallet MPIN in Settings > Security before making payments",
+                    HttpStatus.FORBIDDEN
+            );
+        }
+
+        String lockKey = "mpin:lock:" + userId;
+        String failKey = "mpin:fail:" + userId;
+
+        if (stringRedisTemplate != null && Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey))) {
+            Long ttl = stringRedisTemplate.getExpire(lockKey, TimeUnit.MINUTES);
+            long mins = ttl != null && ttl > 0 ? ttl : mpinLockoutMinutes;
+            throw new BusinessException(
+                    "MPIN_LOCKED",
+                    "Wallet MPIN locked after multiple failed attempts. Try again in " + mins + " minute(s).",
+                    HttpStatus.LOCKED
+            );
+        }
+
+        String pin = request != null && request.getMpin() != null ? request.getMpin().trim() : "";
+        if (pin.isEmpty()) {
+            throw new BusinessException("MPIN_REQUIRED", "Enter your Wallet MPIN to authorize this payment", HttpStatus.BAD_REQUEST);
+        }
+
+        if (passwordEncoder.matches(pin, user.getMpinHash())) {
+            clearMpinLockout(userId);
+            return MpinVerifyResponse.builder()
+                    .valid(true)
+                    .remainingAttempts(maxMpinAttempts)
+                    .locked(false)
+                    .build();
+        }
+
+        int failed = incrementMpinFailures(failKey, lockKey);
+        if (failed >= maxMpinAttempts) {
+            throw new BusinessException(
+                    "MPIN_LOCKED",
+                    "Too many incorrect MPIN attempts. Wallet payments locked for " + mpinLockoutMinutes + " minute(s).",
+                    HttpStatus.LOCKED
+            );
+        }
+        int remaining = Math.max(1, maxMpinAttempts - failed);
+        throw new BusinessException(
+                "INVALID_MPIN",
+                "Incorrect Wallet MPIN (" + remaining + " attempt" + (remaining == 1 ? "" : "s") + " remaining)",
+                HttpStatus.UNAUTHORIZED
+        );
+    }
+
+    private int incrementMpinFailures(String failKey, String lockKey) {
+        if (stringRedisTemplate == null) {
+            return 1;
+        }
+        Long count = stringRedisTemplate.opsForValue().increment(failKey);
+        int attempts = count != null ? count.intValue() : 1;
+        if (attempts == 1) {
+            stringRedisTemplate.expire(failKey, mpinLockoutMinutes, TimeUnit.MINUTES);
+        }
+        if (attempts >= maxMpinAttempts) {
+            stringRedisTemplate.opsForValue().set(lockKey, "1", mpinLockoutMinutes, TimeUnit.MINUTES);
+            stringRedisTemplate.delete(failKey);
+        }
+        return attempts;
+    }
+
+    private void clearMpinLockout(String userId) {
+        if (stringRedisTemplate == null) {
+            return;
+        }
+        stringRedisTemplate.delete("mpin:fail:" + userId);
+        stringRedisTemplate.delete("mpin:lock:" + userId);
+    }
+
+    @Transactional
+    public void deactivateAccount(String userId) {
+        User user = userRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with userId: " + userId));
+
+        user.setActive(false);
+        user.setAccountStatus(User.AccountStatus.BLOCKED);
+        userRepository.save(user);
+        refreshTokenRepository.revokeAllByUserId(userId);
+        log.info("Deactivated account for userId: {}", userId);
+    }
+
+    @Transactional
+    public void forgotPassword(ForgotPasswordRequest request) {
+        userRepository.findByEmail(request.getEmail().trim()).ifPresent(user -> {
+            if (user.getAccountStatus() != User.AccountStatus.ACTIVE || !user.isActive()) {
+                return;
+            }
+            passwordResetTokenRepository.invalidateActiveTokensForUser(user.getUserId());
+
+            byte[] randomBytes = new byte[32];
+            secureRandom.nextBytes(randomBytes);
+            String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+
+            PasswordResetToken resetToken = PasswordResetToken.builder()
+                    .id(UUID.randomUUID().toString())
+                    .userId(user.getUserId())
+                    .tokenHash(hashToken(rawToken))
+                    .expiresAt(LocalDateTime.now().plusMinutes(15))
+                    .used(false)
+                    .build();
+            passwordResetTokenRepository.save(resetToken);
+
+            publishAuthNotification(com.paytrack.auth.config.RabbitMQConfig.FORGOT_PASSWORD_ROUTING_KEY, Map.of(
+                    "userId", user.getUserId(),
+                    "email", user.getEmail()
+            ));
+            log.info("Password reset requested for {}. Dev reset link: http://localhost:3000/reset-password?token={}",
+                    user.getEmail(), rawToken);
+        });
+    }
+
+    @Transactional
+    public void resetPassword(ResetPasswordRequest request) {
+        PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHash(hashToken(request.getToken()))
+                .orElseThrow(() -> new BusinessException("Invalid or expired password reset token"));
+
+        if (resetToken.isUsed() || resetToken.isExpired()) {
+            throw new BusinessException("Invalid or expired password reset token");
+        }
+
+        User user = userRepository.findByUserId(resetToken.getUserId())
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        userRepository.save(user);
+
+        resetToken.markUsed();
+        passwordResetTokenRepository.save(resetToken);
+        refreshTokenRepository.revokeAllByUserId(user.getUserId());
+        publishAuthNotification("security.password.changed", Map.of(
+                "userId", user.getUserId(),
+                "email", user.getEmail() != null ? user.getEmail() : ""
+        ));
+        log.info("Password reset completed for userId: {}", user.getUserId());
+    }
+
     public List<UserDto> getAllUsers(int page, int size) {
         return userRepository.findAll().stream()
                 .skip((long) page * size)
@@ -229,12 +488,28 @@ public class AuthService {
                 .toList();
     }
 
+    @Transactional
     public UserDto updateUserStatus(String userId, String status) {
+        if (status == null || status.isBlank()) {
+            throw new BusinessException("Account status is required");
+        }
         User user = userRepository.findByUserId(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
-        user.setAccountStatus(User.AccountStatus.valueOf(status));
+        User.AccountStatus newStatus;
+        try {
+            newStatus = User.AccountStatus.valueOf(status.trim().toUpperCase());
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException("Invalid account status: " + status);
+        }
+
+        user.setAccountStatus(newStatus);
+        user.setActive(newStatus == User.AccountStatus.ACTIVE);
         userRepository.save(user);
+
+        if (newStatus != User.AccountStatus.ACTIVE) {
+            refreshTokenRepository.revokeAllByUserId(userId);
+        }
 
         return convertToDto(user);
     }
@@ -245,6 +520,11 @@ public class AuthService {
 
         user.setKycStatus(User.KycStatus.valueOf(kycStatus));
         userRepository.save(user);
+        publishAuthNotification("kyc.reviewed", Map.of(
+                "userId", user.getUserId(),
+                "decision", user.getKycStatus().name(),
+                "remarks", ""
+        ));
 
         return convertToDto(user);
     }
@@ -281,6 +561,12 @@ public class AuthService {
 
         userRepository.save(user);
         kycRequestRepository.save(kycRequest);
+
+        publishAuthNotification("kyc.reviewed", Map.of(
+                "userId", user.getUserId(),
+                "decision", kycRequest.getStatus().name(),
+                "remarks", remarks != null ? remarks : ""
+        ));
 
         return kycRequest;
     }
@@ -339,6 +625,19 @@ public class AuthService {
         }
     }
 
+    private void publishAuthNotification(String routingKey, Map<String, Object> payload) {
+        if (rabbitTemplate == null) {
+            return;
+        }
+        try {
+            Map<String, Object> msg = new HashMap<>(payload);
+            msg.put("eventType", routingKey);
+            rabbitTemplate.convertAndSend(com.paytrack.auth.config.RabbitMQConfig.EXCHANGE, routingKey, msg);
+        } catch (Exception ex) {
+            log.warn("Could not publish {} notification event: {}", routingKey, ex.getMessage());
+        }
+    }
+
     private UserDto convertToDto(User user) {
         return UserDto.builder()
                 .id(user.getId())
@@ -351,6 +650,7 @@ public class AuthService {
                 .kycStatus(user.getKycStatus().name())
                 .accountStatus(user.getAccountStatus().name())
                 .active(user.isActive())
+                .hasMpin(user.hasMpin())
                 .createdAt(user.getCreatedAt())
                 .build();
     }

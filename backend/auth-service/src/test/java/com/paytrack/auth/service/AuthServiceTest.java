@@ -1,14 +1,24 @@
 package com.paytrack.auth.service;
 
 import com.paytrack.auth.AuthService;
+import com.paytrack.auth.dto.ChangePasswordRequest;
+import com.paytrack.auth.dto.ForgotPasswordRequest;
 import com.paytrack.auth.dto.KycRequestDto;
 import com.paytrack.auth.dto.KycStatusResponse;
+import com.paytrack.auth.dto.MpinVerifyResponse;
 import com.paytrack.auth.dto.RegisterRequest;
+import com.paytrack.auth.dto.ResetPasswordRequest;
+import com.paytrack.auth.dto.SetMpinRequest;
+import com.paytrack.auth.dto.UpdateProfileRequest;
 import com.paytrack.auth.dto.UserDto;
+import com.paytrack.auth.dto.VerifyMpinRequest;
 import com.paytrack.auth.entity.KycRequest;
+import com.paytrack.auth.entity.PasswordResetToken;
 import com.paytrack.auth.entity.RefreshToken;
 import com.paytrack.auth.entity.User;
+import com.paytrack.auth.exception.BusinessException;
 import com.paytrack.auth.repository.KycRequestRepository;
+import com.paytrack.auth.repository.PasswordResetTokenRepository;
 import com.paytrack.auth.repository.RefreshTokenRepository;
 import com.paytrack.auth.repository.UserRepository;
 import com.paytrack.auth.util.JwtUtil;
@@ -19,10 +29,16 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -43,7 +59,13 @@ class AuthServiceTest {
     private RefreshTokenRepository refreshTokenRepository;
 
     @Mock
+    private PasswordResetTokenRepository passwordResetTokenRepository;
+
+    @Mock
     private PasswordEncoder passwordEncoder;
+
+    @Mock
+    private AuthenticationManager authenticationManager;
 
     @Mock
     private JwtUtil jwtUtil;
@@ -63,7 +85,6 @@ class AuthServiceTest {
                 .email("test@example.com")
                 .password("Password123")
                 .phone("9876543210")
-                .role("ROLE_CUSTOMER")
                 .build();
     }
 
@@ -288,5 +309,139 @@ class AuthServiceTest {
         assertThatThrownBy(() -> authService.reviewKyc(kycId, "APPROVED", "Approved", "admin"))
                 .isInstanceOf(com.paytrack.auth.exception.BusinessException.class)
                 .hasMessageContaining("KYC request already reviewed");
+    }
+
+    @Test
+    void register_shouldAlwaysAssignCustomerRole() {
+        when(userRepository.existsByEmail(anyString())).thenReturn(false);
+        when(userRepository.existsByPhone(anyString())).thenReturn(false);
+        when(passwordEncoder.encode(anyString())).thenReturn("encodedPassword");
+        when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        UserDto result = authService.register(validRegisterRequest);
+
+        assertThat(result.getRole()).isEqualTo("ROLE_CUSTOMER");
+    }
+
+    @Test
+    void updateUserStatus_shouldAcceptSuspendedAndSyncActiveFlag() {
+        User user = User.builder()
+                .userId("u-1")
+                .accountStatus(User.AccountStatus.ACTIVE)
+                .active(true)
+                .kycStatus(User.KycStatus.APPROVED)
+                .build();
+        when(userRepository.findByUserId("u-1")).thenReturn(Optional.of(user));
+        when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        UserDto suspended = authService.updateUserStatus("u-1", "SUSPENDED");
+        assertThat(suspended.getAccountStatus()).isEqualTo("SUSPENDED");
+        assertThat(suspended.isActive()).isFalse();
+        verify(refreshTokenRepository).revokeAllByUserId("u-1");
+
+        UserDto activated = authService.updateUserStatus("u-1", "ACTIVE");
+        assertThat(activated.getAccountStatus()).isEqualTo("ACTIVE");
+        assertThat(activated.isActive()).isTrue();
+    }
+
+    @Test
+    void changePassword_shouldRejectWrongCurrentPasswordAndSaveNewOne() {
+        User user = User.builder()
+                .userId("u-1")
+                .password("encodedOld")
+                .build();
+        when(userRepository.findByUserId("u-1")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("wrong", "encodedOld")).thenReturn(false);
+
+        assertThatThrownBy(() -> authService.changePassword("u-1",
+                ChangePasswordRequest.builder().currentPassword("wrong").newPassword("NewPass123").build()))
+                .isInstanceOf(BadCredentialsException.class);
+
+        when(passwordEncoder.matches("oldPass", "encodedOld")).thenReturn(true);
+        when(passwordEncoder.encode("NewPass123")).thenReturn("encodedNew");
+        authService.changePassword("u-1",
+                ChangePasswordRequest.builder().currentPassword("oldPass").newPassword("NewPass123").build());
+
+        assertThat(user.getPassword()).isEqualTo("encodedNew");
+        verify(userRepository).save(user);
+    }
+
+    @Test
+    void forgotAndResetPassword_shouldIssueAndConsumeToken() {
+        User user = User.builder()
+                .userId("u-1")
+                .email("test@example.com")
+                .accountStatus(User.AccountStatus.ACTIVE)
+                .active(true)
+                .build();
+        when(userRepository.findByEmail("test@example.com")).thenReturn(Optional.of(user));
+
+        authService.forgotPassword(ForgotPasswordRequest.builder().email("test@example.com").build());
+
+        ArgumentCaptor<PasswordResetToken> tokenCaptor = ArgumentCaptor.forClass(PasswordResetToken.class);
+        verify(passwordResetTokenRepository).save(tokenCaptor.capture());
+        PasswordResetToken saved = tokenCaptor.getValue();
+        assertThat(saved.isUsed()).isFalse();
+
+        when(passwordResetTokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(saved));
+        when(userRepository.findByUserId("u-1")).thenReturn(Optional.of(user));
+        when(passwordEncoder.encode("ResetPass123")).thenReturn("encodedReset");
+
+        authService.resetPassword(ResetPasswordRequest.builder().token("any-raw-token").newPassword("ResetPass123").build());
+
+        assertThat(saved.isUsed()).isTrue();
+        assertThat(user.getPassword()).isEqualTo("encodedReset");
+        verify(refreshTokenRepository).revokeAllByUserId("u-1");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void setMpin_andVerifyMpin_shouldEnforceRedisLockoutAfterFiveWrongAttempts() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> ops = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        ReflectionTestUtils.setField(authService, "stringRedisTemplate", redis);
+
+        User user = User.builder()
+                .userId("u-1")
+                .password("encodedPass")
+                .accountStatus(User.AccountStatus.ACTIVE)
+                .active(true)
+                .kycStatus(User.KycStatus.APPROVED)
+                .build();
+        when(userRepository.findByUserId("u-1")).thenReturn(Optional.of(user));
+
+        // 1. Before MPIN set -> 403 MPIN_NOT_SET
+        assertThatThrownBy(() -> authService.verifyMpin("u-1", new VerifyMpinRequest("1234")))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("MPIN_NOT_SET"));
+
+        // 2. Setup MPIN verifies password and stores BCrypt hash
+        when(passwordEncoder.matches("Pass@123", "encodedPass")).thenReturn(true);
+        when(passwordEncoder.encode("2468")).thenReturn("encodedPin");
+        when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArgument(0));
+
+        UserDto updated = authService.setMpin("u-1", new SetMpinRequest("Pass@123", "2468"));
+        assertThat(updated.isHasMpin()).isTrue();
+        assertThat(user.getMpinHash()).isEqualTo("encodedPin");
+
+        // 3. Valid PIN passes
+        when(redis.hasKey("mpin:lock:u-1")).thenReturn(false);
+        when(passwordEncoder.matches("2468", "encodedPin")).thenReturn(true);
+        MpinVerifyResponse ok = authService.verifyMpin("u-1", new VerifyMpinRequest("2468"));
+        assertThat(ok.isValid()).isTrue();
+
+        // 4. Wrong PIN increments attempts; 5th attempt triggers MPIN_LOCKED (423)
+        when(passwordEncoder.matches("0000", "encodedPin")).thenReturn(false);
+        when(ops.increment("mpin:fail:u-1")).thenReturn(1L, 5L);
+
+        assertThatThrownBy(() -> authService.verifyMpin("u-1", new VerifyMpinRequest("0000")))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("INVALID_MPIN"));
+
+        assertThatThrownBy(() -> authService.verifyMpin("u-1", new VerifyMpinRequest("0000")))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("MPIN_LOCKED"));
+        verify(ops).set(eq("mpin:lock:u-1"), eq("1"), eq(15L), eq(TimeUnit.MINUTES));
     }
 }

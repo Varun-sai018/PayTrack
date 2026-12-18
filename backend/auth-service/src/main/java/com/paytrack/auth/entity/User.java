@@ -31,6 +31,10 @@ public class User {
     @JsonIgnore
     private String password;
 
+    @Column(name = "mpin_hash", length = 255)
+    @JsonIgnore
+    private String mpinHash;
+
     @Column(nullable = false)
     private String fullName;
 
@@ -86,6 +90,10 @@ public class User {
     }
 
     public enum AccountStatus {
-        ACTIVE, BLOCKED
+        ACTIVE, BLOCKED, SUSPENDED
+    }
+
+    public boolean hasMpin() {
+        return mpinHash != null && !mpinHash.isBlank();
     }
 }

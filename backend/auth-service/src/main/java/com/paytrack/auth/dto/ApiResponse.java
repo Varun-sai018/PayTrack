@@ -16,6 +16,7 @@ public class ApiResponse<T> {
     private boolean success;
     private T data;
     private String message;
+    private String errorCode;
     private LocalDateTime timestamp;
 
     public static <T> ApiResponse<T> success(T data) {
@@ -39,6 +40,15 @@ public class ApiResponse<T> {
     public static <T> ApiResponse<T> error(String message) {
         return ApiResponse.<T>builder()
                 .success(false)
+                .message(message)
+                .timestamp(LocalDateTime.now())
+                .build();
+    }
+
+    public static <T> ApiResponse<T> errorWithCode(String errorCode, String message) {
+        return ApiResponse.<T>builder()
+                .success(false)
+                .errorCode(errorCode)
                 .message(message)
                 .timestamp(LocalDateTime.now())
                 .build();

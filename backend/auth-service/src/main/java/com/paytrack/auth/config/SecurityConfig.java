@@ -8,6 +8,7 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -26,6 +27,7 @@ import java.util.List;
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 public class SecurityConfig {
 
     @Bean
@@ -54,12 +56,15 @@ public class SecurityConfig {
         return config.getAuthenticationManager();
     }
 
+    @org.springframework.beans.factory.annotation.Value("${gateway.secret:paytrack-internal-gateway-secret-2026}")
+    private String gatewaySecret;
+
     @org.springframework.beans.factory.annotation.Value("${internal.api.key:paytrack-internal-api-key-2026}")
     private String internalApiKey;
 
     @Bean
     public UserContextFilter userContextFilter() {
-        return new UserContextFilter(internalApiKey);
+        return new UserContextFilter(gatewaySecret, internalApiKey);
     }
 
     @Bean

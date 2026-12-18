@@ -23,5 +23,6 @@ public class UserDto {
     private String kycStatus;
     private String accountStatus;
     private boolean active;
+    private boolean hasMpin;
     private LocalDateTime createdAt;
 }
