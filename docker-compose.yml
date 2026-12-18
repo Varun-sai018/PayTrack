@@ -218,6 +218,7 @@ services:
       GATEWAY_SECRET: paytrack-internal-gateway-secret-2026
       INTERNAL_API_KEY: paytrack-internal-api-key-2026
       JWT_SECRET: a2V5LWlzLWEtc2VjcmV0LWZvci1obGQtand0LXNpZ25pbmctdHdvLWh1bmRyZWQtYml0cy1sb25nLXNlY3JldA==
+      PAYTRACK_ADMIN_PASSWORD: ${PAYTRACK_ADMIN_PASSWORD:-PayTrackAdmin@2026}
     networks:
       - paytrack-network
     healthcheck:

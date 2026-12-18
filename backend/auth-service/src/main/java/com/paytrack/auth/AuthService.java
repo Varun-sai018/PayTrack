@@ -33,6 +33,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -50,6 +52,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -481,9 +484,10 @@ public class AuthService {
     }
 
     public List<UserDto> getAllUsers(int page, int size) {
-        return userRepository.findAll().stream()
-                .skip((long) page * size)
-                .limit(size)
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), 200);
+        PageRequest pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+        return userRepository.findAll(pageable).getContent().stream()
                 .map(this::convertToDto)
                 .toList();
     }
@@ -530,10 +534,12 @@ public class AuthService {
     }
 
     public List<KycRequest> getKycRequests(String status) {
-        if (status != null && !status.isEmpty()) {
-            return kycRequestRepository.findByStatus(KycRequest.KycRequestStatus.valueOf(status));
-        }
-        return kycRequestRepository.findAll();
+        List<KycRequest> list = (status != null && !status.isEmpty())
+                ? kycRequestRepository.findByStatus(KycRequest.KycRequestStatus.valueOf(status))
+                : kycRequestRepository.findAll();
+        return list.stream()
+                .sorted(Comparator.comparing(KycRequest::getSubmittedAt, Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
     }
 
     @Transactional

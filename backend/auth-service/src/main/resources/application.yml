@@ -61,6 +61,11 @@ gateway:
 otp:
   expiration-minutes: 5
 
+paytrack:
+  admin:
+    email: ${ADMIN_EMAIL:admin@paytrack.com}
+    password: ${PAYTRACK_ADMIN_PASSWORD:${ADMIN_PASSWORD:PayTrackAdmin@2026}}
+
 logging:
   level:
     com.paytrack.auth: DEBUG
