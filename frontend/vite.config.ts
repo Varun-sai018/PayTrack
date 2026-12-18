@@ -21,7 +21,7 @@ export default defineConfig({
       host: "0.0.0.0",
       proxy: {
         "/api": {
-          target: process.env.VITE_API_GATEWAY_URL || "http://localhost:8089",
+          target: process.env["VITE_API_GATEWAY_URL"] || "http://localhost:8089",
           changeOrigin: true,
           secure: false,
           agent: new http.Agent({ keepAlive: true }),

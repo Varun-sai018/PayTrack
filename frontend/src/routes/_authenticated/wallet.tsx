@@ -1,17 +1,17 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { ArrowDownLeft, ArrowUpRight, Plus, RefreshCw } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Plus, QrCode, RefreshCw, ScanLine } from "lucide-react";
 
 import { Amount, EmptyState } from "@/components/activity";
 import { BalanceCard } from "@/components/balance-card";
 import { KycBanner, KycDialog } from "@/components/kyc-section";
-import { TopupDialog, TransferDialog } from "@/components/money-dialogs";
+import { MyQrDialog, QrPayDialog, TopupDialog, TransferDialog } from "@/components/money-dialogs";
 import { PageHeader, PageSkeleton, SectionLabel } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatDate, formatINR, upiFromPhone } from "@/lib/paytrack";
+import { formatDate, formatINR } from "@/lib/paytrack";
 import { ledgerQuery, profileQuery, walletQuery } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -27,7 +27,11 @@ export const Route = createFileRoute("/_authenticated/wallet")({
     ],
   }),
   loader: ({ context }) =>
-    Promise.all([context.queryClient.ensureQueryData(walletQuery), context.queryClient.ensureQueryData(ledgerQuery)]),
+    Promise.all([
+      context.queryClient.ensureQueryData(walletQuery),
+      context.queryClient.ensureQueryData(ledgerQuery),
+      context.queryClient.ensureQueryData(profileQuery),
+    ]),
   pendingComponent: PageSkeleton,
   component: WalletPage,
 });
@@ -37,7 +41,7 @@ function WalletPage() {
   const { data: wallet } = useSuspenseQuery(walletQuery);
   const { data: statement } = useSuspenseQuery(ledgerQuery);
   const { data: profile } = useQuery(profileQuery);
-  const [dialog, setDialog] = useState<"topup" | "transfer" | null>(null);
+  const [dialog, setDialog] = useState<"topup" | "transfer" | "myqr" | "qrpay" | null>(null);
   const [kycDialogOpen, setKycDialogOpen] = useState(false);
   const close = (open: boolean) => !open && setDialog(null);
   const refresh = () =>
@@ -51,13 +55,13 @@ function WalletPage() {
       <PageHeader title="Wallet" description="Add money, send it on, and see every rupee that moved." />
 
       <KycBanner
-        kycStatus={profile?.kyc_status}
+        kycStatus={profile?.kyc_status ?? null}
         onOpenDialog={() => setKycDialogOpen(true)}
       />
 
       {wallet ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.35fr_1fr]">
-          <BalanceCard label="Available balance" balance={wallet.balance} upi={upiFromPhone(profile?.phone)}>
+          <BalanceCard label="Available balance" balance={wallet.balance} upi={profile?.upi_id ?? null}>
             <div className="flex flex-wrap items-center gap-3">
               <Button variant="highlight" onClick={() => setDialog("topup")}>
                 <Plus /> Add money
@@ -67,6 +71,18 @@ function WalletPage() {
                 onClick={() => setDialog("transfer")}
               >
                 <ArrowUpRight /> Send to UPI
+              </Button>
+              <Button
+                className="bg-ink-line text-ink-foreground hover:bg-ink-line/80"
+                onClick={() => setDialog("qrpay")}
+              >
+                <ScanLine /> Pay QR
+              </Button>
+              <Button
+                className="bg-ink-line text-ink-foreground hover:bg-ink-line/80"
+                onClick={() => setDialog("myqr")}
+              >
+                <QrCode /> My QR
               </Button>
             </div>
           </BalanceCard>
@@ -162,6 +178,8 @@ function WalletPage() {
 
       <TopupDialog open={dialog === "topup"} onOpenChange={close} />
       <TransferDialog open={dialog === "transfer"} onOpenChange={close} />
+      <MyQrDialog open={dialog === "myqr"} onOpenChange={close} />
+      <QrPayDialog open={dialog === "qrpay"} onOpenChange={close} />
       <KycDialog open={kycDialogOpen} onOpenChange={setKycDialogOpen} profile={profile ?? null} />
     </div>
   );

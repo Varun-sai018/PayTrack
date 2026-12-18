@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, ChevronsUpDown, Home, LogOut, PieChart, Settings, ShieldCheck, Wallet } from "lucide-react";
 
 import { BrandLogo } from "@/components/brand-logo";
+import { NotificationsBell } from "@/components/notifications-bell";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,9 +31,9 @@ function useSignOut() {
   const queryClient = useQueryClient();
   return async () => {
     await queryClient.cancelQueries();
-    queryClient.clear();
     await api.logout();
     await navigate({ to: "/login", replace: true });
+    queryClient.clear();
   };
 }
 
@@ -98,9 +99,12 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="min-h-screen">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-sidebar flex-col border-r border-border bg-sidebar px-4 py-6 md:flex">
-        <Link to="/dashboard" aria-label="PayTrack home" className="px-2">
-          <BrandLogo />
-        </Link>
+        <div className="flex items-center justify-between gap-2 px-2">
+          <Link to="/dashboard" aria-label="PayTrack home">
+            <BrandLogo />
+          </Link>
+          <NotificationsBell align="start" />
+        </div>
 
         <Link
           to="/wallet"
@@ -171,13 +175,16 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Link to="/dashboard" aria-label="PayTrack home">
           <BrandLogo />
         </Link>
-        <UserMenu
-          trigger={
-            <button type="button" aria-label="Account menu" className="rounded-full">
-              <Avatar name={profile?.full_name} email={profile?.email} />
-            </button>
-          }
-        />
+        <div className="flex items-center gap-2">
+          <NotificationsBell align="end" />
+          <UserMenu
+            trigger={
+              <button type="button" aria-label="Account menu" className="rounded-full">
+                <Avatar name={profile?.full_name} email={profile?.email} />
+              </button>
+            }
+          />
+        </div>
       </header>
 
       <main className="pb-28 md:pb-0 md:pl-sidebar">

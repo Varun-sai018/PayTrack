@@ -2,17 +2,49 @@ import { queryOptions } from "@tanstack/react-query";
 import {
   api,
   type AdminUser,
+  type CategoryRulesResponse,
   type Expense,
+  type ExpenseSummary,
+  type ExpenseTrend,
   type KycItem,
   type LedgerEntry,
+  type MonthlyBudgetItem,
+  type MonthlyExpenseSummary,
+  type NotificationFeed,
+  type NotificationItem,
+  type NotificationPreferences,
+  type OwedSplitShare,
   type Profile,
+  type QrGenerateResult,
   type ServiceHealth,
+  type SplitOverview,
   type Transaction,
   type TransactionSummary,
   type Wallet,
 } from "./api";
 
-export type { Profile, Wallet, LedgerEntry, Transaction, Expense, AdminUser, KycItem, TransactionSummary, ServiceHealth };
+export type {
+  Profile,
+  Wallet,
+  LedgerEntry,
+  Transaction,
+  Expense,
+  ExpenseSummary,
+  MonthlyExpenseSummary,
+  MonthlyBudgetItem,
+  CategoryRulesResponse,
+  ExpenseTrend,
+  NotificationItem,
+  NotificationFeed,
+  NotificationPreferences,
+  SplitOverview,
+  OwedSplitShare,
+  QrGenerateResult,
+  AdminUser,
+  KycItem,
+  TransactionSummary,
+  ServiceHealth,
+};
 
 export const profileQuery = queryOptions({
   queryKey: ["profile"],
@@ -55,9 +87,70 @@ export const transactionsQuery = (limit: number) =>
   });
 
 export const expensesQuery = queryOptions({
-  queryKey: ["expenses"],
+  queryKey: ["expenses", "list"],
   queryFn: async (): Promise<Expense[]> => {
-    return api.getExpenses();
+    return api.getExpenses({ size: 50 });
+  },
+});
+
+export const expenseSummaryQuery = queryOptions({
+  queryKey: ["expenses", "summary"],
+  queryFn: async (): Promise<ExpenseSummary> => {
+    return api.getExpenseSummary();
+  },
+});
+
+export const expenseMonthlySummaryQuery = (month?: string) =>
+  queryOptions({
+    queryKey: ["expenses", "monthly", month ?? "current"],
+    queryFn: async (): Promise<MonthlyExpenseSummary> => {
+      return api.getMonthlyExpenseSummary(month);
+    },
+  });
+
+export const expenseTrendQuery = (months = 6) =>
+  queryOptions({
+    queryKey: ["expenses", "trend", months],
+    queryFn: async (): Promise<ExpenseTrend> => {
+      return api.getExpenseTrend(months);
+    },
+  });
+
+export const expenseSplitsQuery = queryOptions({
+  queryKey: ["expenses", "splits"],
+  queryFn: async (): Promise<SplitOverview> => {
+    return api.getSplits();
+  },
+});
+
+export const expenseBudgetsQuery = (month?: string) =>
+  queryOptions({
+    queryKey: ["expenses", "budgets", month ?? "current"],
+    queryFn: async (): Promise<MonthlyBudgetItem[]> => {
+      return api.getBudgets(month);
+    },
+  });
+
+export const expenseRulesQuery = queryOptions({
+  queryKey: ["expenses", "rules"],
+  queryFn: async (): Promise<CategoryRulesResponse> => {
+    return api.getCategoryRules();
+  },
+});
+
+export const notificationsQuery = (limit = 25) =>
+  queryOptions({
+    queryKey: ["notifications", limit],
+    queryFn: async (): Promise<NotificationFeed> => {
+      return api.getNotifications(limit);
+    },
+    refetchInterval: 15000,
+  });
+
+export const notificationPreferencesQuery = queryOptions({
+  queryKey: ["notifications", "preferences"],
+  queryFn: async (): Promise<NotificationPreferences> => {
+    return api.getNotificationPreferences();
   },
 });
 
@@ -101,4 +194,4 @@ export const adminHealthQuery = queryOptions({
 });
 
 /** Money moves touch the wallet, ledger, transactions and expenses at once. */
-export const MONEY_QUERY_KEYS = [["wallet"], ["ledger"], ["transactions"], ["expenses"]] as const;
+export const MONEY_QUERY_KEYS = [["wallet"], ["ledger"], ["transactions"], ["expenses"], ["notifications"]] as const;

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ArrowDownLeft, ArrowUpRight, ShoppingBag, Smartphone } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, QrCode, ShoppingBag, Smartphone, Zap } from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
 import { categoryLabel, formatDate, formatINR, isDebitFor, txnCounterparty, type Category } from "@/lib/paytrack";
@@ -40,7 +40,16 @@ export function Amount({ value, sign, className }: { value: number | string; sig
 
 export function TxnIcon({ txn, userId }: { txn: Pick<Transaction, "type" | "user_id">; userId: string }) {
   const debit = isDebitFor(txn, userId);
-  const Icon = txn.type === "RECHARGE" ? Smartphone : debit ? ArrowUpRight : ArrowDownLeft;
+  const Icon =
+    txn.type === "RECHARGE"
+      ? Smartphone
+      : txn.type === "BILL"
+        ? Zap
+        : txn.type === "QR" && debit
+          ? QrCode
+          : debit
+            ? ArrowUpRight
+            : ArrowDownLeft;
   return (
     <span
       className={cn(
@@ -56,7 +65,7 @@ export function TxnIcon({ txn, userId }: { txn: Pick<Transaction, "type" | "user
 export function TxnRow({ txn, userId }: { txn: Transaction; userId: string }) {
   const debit = isDebitFor(txn, userId);
   const failed = txn.status === "FAILED";
-  const done = txn.status === "SUCCESS";
+  const done = txn.status === "SUCCESS" || txn.status === "COMPLETED";
   return (
     <div className="flex items-center gap-3.5 py-3">
       <TxnIcon txn={txn} userId={userId} />

@@ -1,12 +1,17 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { Pencil, Plus, RefreshCw, Sparkles, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { Field, FormMessage, NativeSelect } from "@/components/field";
 import { Amount, EmptyState, SpendingBar, categoryTone } from "@/components/activity";
+import { BudgetsPanel } from "@/components/budgets-panel";
+import { ExpenseCharts } from "@/components/expense-charts";
 import { PageHeader, PageSkeleton, SectionLabel } from "@/components/page-header";
+import { RulesDialog } from "@/components/rules-dialog";
+import { SettleSplitDialog, SplitBillDialog, type SplitSeed } from "@/components/split-dialogs";
+import { SplitsPanel } from "@/components/splits-panel";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,9 +26,17 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { api } from "@/lib/api";
+import { api, type OwedSplitShare } from "@/lib/api";
 import { CATEGORIES, CATEGORY_LABELS, categoryLabel, formatDate, formatINR, friendlyError, type Category } from "@/lib/paytrack";
-import { expensesQuery, type Expense } from "@/lib/queries";
+import {
+  expenseBudgetsQuery,
+  expenseMonthlySummaryQuery,
+  expensesQuery,
+  expenseSplitsQuery,
+  expenseSummaryQuery,
+  expenseTrendQuery,
+  type Expense,
+} from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/expenses")({
@@ -37,7 +50,15 @@ export const Route = createFileRoute("/_authenticated/expenses")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
-  loader: ({ context }) => context.queryClient.ensureQueryData(expensesQuery),
+  loader: ({ context }) =>
+    Promise.all([
+      context.queryClient.ensureQueryData(expensesQuery),
+      context.queryClient.ensureQueryData(expenseSummaryQuery),
+      context.queryClient.ensureQueryData(expenseMonthlySummaryQuery()),
+      context.queryClient.ensureQueryData(expenseTrendQuery(6)),
+      context.queryClient.ensureQueryData(expenseSplitsQuery),
+      context.queryClient.ensureQueryData(expenseBudgetsQuery()),
+    ]),
   pendingComponent: PageSkeleton,
   component: Expenses,
 });
@@ -45,10 +66,34 @@ export const Route = createFileRoute("/_authenticated/expenses")({
 function Expenses() {
   const queryClient = useQueryClient();
   const { data: all } = useSuspenseQuery(expensesQuery);
+  const { data: overallSummary } = useSuspenseQuery(expenseSummaryQuery);
+  const { data: trend } = useSuspenseQuery(expenseTrendQuery(6));
+  const { data: splits } = useSuspenseQuery(expenseSplitsQuery);
+  const { data: initialMonthly } = useSuspenseQuery(expenseMonthlySummaryQuery());
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialMonthly.month);
+  const { data: monthly = initialMonthly } = useQuery({
+    ...expenseMonthlySummaryQuery(selectedMonth),
+    placeholderData: keepPreviousData,
+  });
+  const { data: budgets = [] } = useQuery({
+    ...expenseBudgetsQuery(selectedMonth),
+    placeholderData: keepPreviousData,
+  });
   const [category, setCategory] = useState<"" | Category>("");
   const [showCreate, setShowCreate] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitSeed, setSplitSeed] = useState<SplitSeed | null>(null);
+  const [settlingShare, setSettlingShare] = useState<OwedSplitShare | null>(null);
   const [editing, setEditing] = useState<Expense | null>(null);
   const [newCategory, setNewCategory] = useState<Category>("OTHER");
+  const [editingManual, setEditingManual] = useState<Expense | null>(null);
+  const [editForm, setEditForm] = useState<{ category: Category; amount: string; description: string }>({
+    category: "FOOD",
+    amount: "",
+    description: "",
+  });
+  const [editError, setEditError] = useState("");
   const [deleting, setDeleting] = useState<Expense | null>(null);
   const [form, setForm] = useState<{ category: Category; amount: string; description: string }>({ category: "FOOD", amount: "", description: "" });
   const [formError, setFormError] = useState("");
@@ -57,17 +102,17 @@ function Expenses() {
   const expenses = category ? all.filter((e) => e.category === category) : all;
 
   const summary = useMemo(() => {
-    const breakdown: Partial<Record<Category, number>> = {};
-    let total = 0;
-    for (const e of all) {
-      const amt = Number(e.amount);
-      total += amt;
-      breakdown[e.category] = (breakdown[e.category] ?? 0) + amt;
-    }
-    const entries = Object.entries(breakdown) as [Category, number][];
+    const entries = Object.entries(overallSummary.categoryTotals)
+      .filter(([, amt]) => Number(amt) > 0)
+      .map(([cat, amt]) => [cat as Category, Number(amt)] as [Category, number]);
     const top = [...entries].sort((a, b) => b[1] - a[1])[0];
-    return { total, entries, top: top ? categoryLabel(top[0]) : "—" };
-  }, [all]);
+    return {
+      total: overallSummary.totalExpenses,
+      count: overallSummary.totalCount,
+      entries,
+      top: top ? categoryLabel(top[0]) : "—",
+    };
+  }, [overallSummary]);
 
   const create = useMutation({
     mutationFn: async (input: { category: Category; amount: number; description: string }) => {
@@ -82,15 +127,28 @@ function Expenses() {
   });
 
   const recategorise = useMutation({
-    mutationFn: async ({ id, value }: { id: string; value: Category }) => {
-      // In demo mode or if supported
-      return { id, value };
+    mutationFn: async ({ txnRef, value }: { txnRef: string; value: Category }) => {
+      return api.recategorizeExpense(txnRef, value);
     },
     onSuccess: async () => {
       setEditing(null);
+      toast.success("Expense category updated");
       await refresh();
     },
     onError: (err) => toast.error(friendlyError(err, "Failed to update category")),
+  });
+
+  const updateManual = useMutation({
+    mutationFn: async ({ id, input }: { id: string; input: { category: Category; amount: number; description: string } }) => {
+      return api.updateExpense(id, input);
+    },
+    onSuccess: async () => {
+      setEditingManual(null);
+      setEditError("");
+      toast.success("Expense updated");
+      await refresh();
+    },
+    onError: (err) => setEditError(friendlyError(err, "Failed to update expense")),
   });
 
   const remove = useMutation({
@@ -113,6 +171,19 @@ function Expenses() {
     create.mutate({ category: form.category, amount, description: form.description.trim() });
   };
 
+  const submitEditManual = (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingManual) return;
+    setEditError("");
+    const amount = parseFloat(editForm.amount);
+    if (!amount || amount <= 0) return setEditError("Please enter a valid amount");
+    if (!editForm.description.trim()) return setEditError("Description is required");
+    updateManual.mutate({
+      id: editingManual.id,
+      input: { category: editForm.category, amount, description: editForm.description.trim() },
+    });
+  };
+
   const sortedEntries = [...summary.entries].sort((a, b) => b[1] - a[1]);
 
   const openCreate = () => {
@@ -126,9 +197,23 @@ function Expenses() {
         title="Spending"
         description="Payments are sorted into categories automatically. Log cash spends yourself."
         actions={
-          <Button onClick={openCreate}>
-            <Plus /> Log expense
-          </Button>
+          <>
+            <Button variant="secondary" onClick={() => setRulesOpen(true)}>
+              <Sparkles /> Rules
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSplitSeed(null);
+                setSplitOpen(true);
+              }}
+            >
+              <Users /> Split bill
+            </Button>
+            <Button onClick={openCreate}>
+              <Plus /> Log expense
+            </Button>
+          </>
         }
       />
 
@@ -141,7 +226,7 @@ function Expenses() {
           <div className="flex gap-8 text-sm">
             <div>
               <SectionLabel>Entries</SectionLabel>
-              <p className="num mt-1.5 text-lg font-medium text-foreground">{all.length}</p>
+              <p className="num mt-1.5 text-lg font-medium text-foreground">{summary.count}</p>
             </div>
             <div>
               <SectionLabel>Top category</SectionLabel>
@@ -167,6 +252,26 @@ function Expenses() {
           </div>
         )}
       </Card>
+
+      <ExpenseCharts
+        monthly={monthly}
+        trend={trend}
+        selectedMonth={selectedMonth}
+        onSelectMonth={setSelectedMonth}
+        activeCategory={category}
+        onSelectCategory={setCategory}
+      />
+
+      <BudgetsPanel budgets={budgets} month={selectedMonth} />
+
+      <SplitsPanel
+        splits={splits}
+        onCreateSplit={() => {
+          setSplitSeed(null);
+          setSplitOpen(true);
+        }}
+        onPayShare={(share) => setSettlingShare(share)}
+      />
 
       <Card className="p-0">
         <CardHeader className="mb-0 px-6 pb-4 pt-6">
@@ -220,7 +325,7 @@ function Expenses() {
                         <button
                           onClick={() => {
                             setEditing(exp);
-                            setNewCategory(exp.category);
+                            setNewCategory((exp.category as Category) || "OTHER");
                           }}
                           title="Change category"
                           aria-label={`Change category (now ${categoryLabel(exp.category)})`}
@@ -238,17 +343,57 @@ function Expenses() {
                       <Amount value={exp.amount} sign="-" />
                     </td>
                     <td className="px-6 py-3.5 text-right">
-                      {exp.source === "MANUAL" ? (
-                        <button
-                          onClick={() => setDeleting(exp)}
-                          aria-label="Delete expense"
-                          className="rounded-full p-2 text-subtle-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      ) : (
-                        <span className="text-xs text-subtle-foreground">Auto</span>
-                      )}
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {Number(exp.amount) >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSplitSeed({
+                                expenseId: Number(exp.id) || undefined,
+                                title: exp.description || "Shared expense",
+                                totalAmount: Number(exp.amount),
+                                category: (exp.category as Category) || "OTHER",
+                              });
+                              setSplitOpen(true);
+                            }}
+                            title="Split expense"
+                            aria-label="Split expense"
+                            className="rounded-full p-2 text-subtle-foreground transition-colors hover:bg-surface hover:text-foreground"
+                          >
+                            <Users className="h-4 w-4" />
+                          </button>
+                        )}
+                        {exp.source === "MANUAL" ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditError("");
+                                setEditingManual(exp);
+                                setEditForm({
+                                  category: (exp.category as Category) || "OTHER",
+                                  amount: String(exp.amount),
+                                  description: exp.description || "",
+                                });
+                              }}
+                              aria-label="Edit expense"
+                              className="rounded-full p-2 text-subtle-foreground transition-colors hover:bg-surface hover:text-foreground"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleting(exp)}
+                              aria-label="Delete expense"
+                              className="rounded-full p-2 text-subtle-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </>
+                        ) : (
+                          <span className="px-1 text-xs text-subtle-foreground">Auto</span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -294,7 +439,7 @@ function Expenses() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (editing) recategorise.mutate({ id: editing.id, value: newCategory });
+              if (editing?.txn_ref) recategorise.mutate({ txnRef: editing.txn_ref, value: newCategory });
             }}
             className="space-y-4"
           >
@@ -306,6 +451,31 @@ function Expenses() {
             <div className="flex gap-2">
               <Button type="button" variant="ghost" className="flex-1" onClick={() => setEditing(null)} disabled={recategorise.isPending}>Cancel</Button>
               <Button type="submit" className="flex-1" loading={recategorise.isPending}>Update</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={editingManual !== null} onOpenChange={(open) => !open && setEditingManual(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit expense</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={submitEditManual} className="space-y-4">
+            <div>
+              <label htmlFor="edit-expense-category" className="mb-1.5 block text-[13px] font-medium text-muted-foreground">Category</label>
+              <NativeSelect id="edit-expense-category" value={editForm.category} onChange={(e) => setEditForm({ ...editForm, category: e.target.value as Category })}>
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{CATEGORY_LABELS[c]}</option>
+                ))}
+              </NativeSelect>
+            </div>
+            <Field label="Amount (₹)" type="number" step="0.01" min="0.01" value={editForm.amount} onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })} placeholder="0.00" required />
+            <Field label="Description" value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} placeholder="e.g. Groceries at local market" required />
+            {editError && <FormMessage tone="error">{editError}</FormMessage>}
+            <div className="flex gap-3 pt-2">
+              <Button type="button" variant="ghost" className="flex-1" onClick={() => setEditingManual(null)} disabled={updateManual.isPending}>Cancel</Button>
+              <Button type="submit" className="flex-1" loading={updateManual.isPending}>Save Changes</Button>
             </div>
           </form>
         </DialogContent>
@@ -333,6 +503,10 @@ function Expenses() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <SplitBillDialog open={splitOpen} onOpenChange={setSplitOpen} seed={splitSeed} />
+      <SettleSplitDialog share={settlingShare} onOpenChange={(open) => !open && setSettlingShare(null)} />
+      <RulesDialog open={rulesOpen} onOpenChange={setRulesOpen} />
     </div>
   );
 }

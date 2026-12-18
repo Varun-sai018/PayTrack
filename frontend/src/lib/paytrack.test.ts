@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   formatINR,
   isDebitFor,
+  parseUpiQrPayload,
   txnCounterparty,
   isValidIndianMobile,
   upiFromPhone,
+  validateBillPay,
+  validateMpin,
   validatePassword,
+  validateQrPay,
   validateRecharge,
   validateTopup,
   validateTransfer,
@@ -46,7 +50,7 @@ describe("Wallet top-up", () => {
   });
 });
 
-describe("Sign-up rules", () => {
+describe("Sign-up & MPIN rules", () => {
   it("accepts Indian mobile numbers starting 6-9", () => {
     expect(isValidIndianMobile("6123456789")).toBe(true);
     expect(isValidIndianMobile("5123456789")).toBe(false);
@@ -59,6 +63,13 @@ describe("Sign-up rules", () => {
     expect(validatePassword("short", "short")).toBe("Password must be at least 8 characters");
     expect(validatePassword("longenough", "different")).toBe("Passwords do not match");
     expect(validatePassword("longenough", "longenough")).toBeNull();
+  });
+  it("validates 4- and 6-digit Wallet MPIN rules cleanly", () => {
+    expect(validateMpin("2468")).toBeNull();
+    expect(validateMpin("123456", "123456")).toBeNull();
+    expect(validateMpin("1234", "5678")).toBe("Wallet MPIN values do not match");
+    expect(validateMpin("12345")).toBe("Wallet MPIN must be 4 or 6 digits");
+    expect(validateMpin("abcd")).toBe("Wallet MPIN must be 4 or 6 digits");
   });
 });
 
@@ -79,5 +90,33 @@ describe("Transaction direction", () => {
     const txn = { ...base, user_id: "sender" };
     expect(txnCounterparty(txn, "sender")).toBe("9000000002@paytrack");
     expect(txnCounterparty(txn, "receiver")).toBe("9000000001@paytrack");
+  });
+});
+
+describe("QR payload parsing & validation", () => {
+  it("parses PayTrack UPI QR payloads with optional amount", () => {
+    const parsed = parseUpiQrPayload("upi://pay?pa=alice.sharma@paytrack&pn=Alice Sharma&am=250.00&cu=INR");
+    expect(parsed).toEqual({
+      upiId: "alice.sharma@paytrack",
+      receiverName: "Alice Sharma",
+      amount: 250,
+      currency: "INR",
+    });
+  });
+
+  it("validates fixed-amount and open-amount QR payments cleanly", () => {
+    expect(validateQrPay("upi://pay?pa=alice.sharma@paytrack&pn=Alice&am=250.00&cu=INR", 250)).toBeNull();
+    expect(validateQrPay("upi://pay?pa=alice.sharma@paytrack&pn=Alice&cu=INR", 120)).toBeNull();
+    expect(validateQrPay("upi://pay?pa=alice.sharma@paytrack&pn=Alice&am=250.00&cu=INR", 100)).toBe(
+      "Entered amount does not match the QR code amount",
+    );
+    expect(validateQrPay("upi://pay?pa=alice.sharma@paytrack&cu=USD", 100)).toBe("QR currency must be INR");
+    expect(validateQrPay("https://example.com")).toBe("Enter a valid UPI QR payload starting with upi://pay?pa=...");
+  });
+
+  it("validates utility bill payments cleanly", () => {
+    expect(validateBillPay("ELECTRICITY", "Tata Power", "TPWR123456", 550)).toBeNull();
+    expect(validateBillPay("DTH", "Tata Play", "12", 550)).toContain("6 to 24");
+    expect(validateBillPay("BROADBAND", "JioFiber", "JF998877", 5)).toContain("₹10.00");
   });
 });

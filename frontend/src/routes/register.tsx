@@ -96,7 +96,7 @@ function Register() {
           placeholder="9876543210"
           required
           autoComplete="tel"
-          hint="10-digit number used for UPI ID (e.g. 9876543210@paytrack)"
+          hint="10-digit Indian mobile number (starts with 6–9)"
         />
         <Field label="Password" name="password" type="password" value={form.password} onChange={onChange} placeholder="••••••••" required autoComplete="new-password" hint="At least 8 characters" />
         <Field label="Confirm Password" name="confirmPassword" type="password" value={form.confirmPassword} onChange={onChange} placeholder="••••••••" required autoComplete="new-password" />

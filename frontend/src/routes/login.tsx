@@ -94,7 +94,15 @@ function Login() {
           autoComplete="email"
           error={error ? "Invalid credentials" : null}
         />
-        <div>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-end">
+            <Link
+              to="/forgot-password"
+              className="text-xs font-medium text-muted-foreground underline decoration-border-strong underline-offset-4 hover:text-foreground"
+            >
+              Forgot password?
+            </Link>
+          </div>
           <Field
             label="Password"
             type="password"

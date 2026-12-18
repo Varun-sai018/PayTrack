@@ -57,9 +57,9 @@ export function AdminShell({
 
   const handleSignOut = async () => {
     await queryClient.cancelQueries();
-    queryClient.clear();
     await api.logout();
     await navigate({ to: "/login", replace: true });
+    queryClient.clear();
   };
 
   return (

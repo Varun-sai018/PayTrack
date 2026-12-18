@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { ArrowLeftRight, ArrowUpRight, RefreshCw, Smartphone } from "lucide-react";
+import { ArrowLeftRight, ArrowUpRight, QrCode, RefreshCw, Smartphone, Zap } from "lucide-react";
 
 import { Amount, EmptyState, TxnIcon, TxnRow } from "@/components/activity";
-import { RechargeDialog, TransferDialog } from "@/components/money-dialogs";
+import { BillPayDialog, QrPayDialog, RechargeDialog, TransferDialog } from "@/components/money-dialogs";
 import { PageHeader, PageSkeleton } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -34,18 +34,24 @@ function Transactions() {
   const { userId } = Route.useRouteContext();
   const queryClient = useQueryClient();
   const { data } = useSuspenseQuery(transactionsQuery(PAGE_SIZE));
-  const [dialog, setDialog] = useState<"transfer" | "recharge" | null>(null);
+  const [dialog, setDialog] = useState<"transfer" | "recharge" | "qrpay" | "bill" | null>(null);
   const close = (open: boolean) => !open && setDialog(null);
 
   return (
     <div className="animate-fade-in space-y-8">
       <PageHeader
         title="Payments"
-        description="Send money over UPI, recharge a phone, and look back at every payment."
+        description="Send money over UPI, recharge a phone, pay bills, and look back at every payment."
         actions={
           <>
+            <Button variant="secondary" onClick={() => setDialog("bill")}>
+              <Zap /> Pay bills
+            </Button>
             <Button variant="secondary" onClick={() => setDialog("recharge")}>
               <Smartphone /> Recharge
+            </Button>
+            <Button variant="secondary" onClick={() => setDialog("qrpay")}>
+              <QrCode /> Pay via QR
             </Button>
             <Button onClick={() => setDialog("transfer")}>
               <ArrowUpRight /> Send money
@@ -101,7 +107,17 @@ function Transactions() {
                           <div className="min-w-0">
                             <p className="truncate font-medium text-foreground">{txnCounterparty(txn, userId)}</p>
                             <p className="max-w-xs truncate text-xs text-muted-foreground">
-                              {txn.type === "RECHARGE" ? "Mobile recharge" : debit ? "Sent" : "Received"}
+                              {txn.type === "RECHARGE"
+                                ? "Mobile recharge"
+                                : txn.type === "BILL"
+                                  ? "Utility bill"
+                                  : txn.type === "QR"
+                                    ? debit
+                                      ? "QR sent"
+                                      : "QR received"
+                                    : debit
+                                      ? "Sent"
+                                      : "Received"}
                               {note ? ` · ${note}` : ""}
                             </p>
                           </div>
@@ -128,6 +144,8 @@ function Transactions() {
 
       <TransferDialog open={dialog === "transfer"} onOpenChange={close} />
       <RechargeDialog open={dialog === "recharge"} onOpenChange={close} />
+      <QrPayDialog open={dialog === "qrpay"} onOpenChange={close} />
+      <BillPayDialog open={dialog === "bill"} onOpenChange={close} />
     </div>
   );
 }

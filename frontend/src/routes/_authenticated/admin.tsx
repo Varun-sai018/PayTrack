@@ -146,6 +146,7 @@ function AdminPage() {
     onSuccess: (_, vars) => {
       toast.success(`User marked as ${vars.status}`);
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-summary"] });
     },
     onError: (err: any) => {
       toast.error(err?.message || "Failed to update user status");
@@ -206,13 +207,15 @@ function AdminPage() {
 
   const notSubmittedCount = unsubmittedUsers.length;
 
+  const isUserActive = (u: AdminUser) => (u.accountStatus ? u.accountStatus === "ACTIVE" : Boolean(u.active));
+
   const activeUsersCount = useMemo(
-    () => users.filter((u) => u.active).length,
+    () => users.filter((u) => isUserActive(u)).length,
     [users],
   );
 
   const suspendedUsersCount = useMemo(
-    () => users.filter((u) => !u.active).length,
+    () => users.filter((u) => !isUserActive(u)).length,
     [users],
   );
 
@@ -225,10 +228,11 @@ function AdminPage() {
         (u.phone && u.phone.includes(userSearch)) ||
         (u.upiId && u.upiId.toLowerCase().includes(userSearch.toLowerCase()));
 
+      const active = isUserActive(u);
       const matchStatus =
         userStatusFilter === "ALL" ||
-        (userStatusFilter === "ACTIVE" && u.active) ||
-        (userStatusFilter === "SUSPENDED" && !u.active);
+        (userStatusFilter === "ACTIVE" && active) ||
+        (userStatusFilter === "SUSPENDED" && !active);
 
       return matchSearch && matchStatus;
     });
@@ -244,8 +248,16 @@ function AdminPage() {
         (t.receiver_upi_id && t.receiver_upi_id.toLowerCase().includes(txnSearch.toLowerCase())) ||
         (t.description && t.description.toLowerCase().includes(txnSearch.toLowerCase()));
 
-      const matchType = txnTypeFilter === "ALL" || t.type === txnTypeFilter;
-      const matchStatus = txnStatusFilter === "ALL" || t.status === txnStatusFilter;
+      const matchType =
+        txnTypeFilter === "ALL" ||
+        t.type === txnTypeFilter ||
+        (txnTypeFilter === "P2P" && t.type === "P2P_TRANSFER") ||
+        (txnTypeFilter === "RECHARGE" && t.type === "MOBILE_RECHARGE");
+
+      const matchStatus =
+        txnStatusFilter === "ALL" ||
+        t.status === txnStatusFilter ||
+        (txnStatusFilter === "COMPLETED" && t.status === "SUCCESS");
 
       return matchSearch && matchType && matchStatus;
     });
@@ -518,7 +530,7 @@ function AdminPage() {
                             <TableCell>
                               <Badge
                                 variant={
-                                  t.status === "SUCCESS"
+                                  t.status === "COMPLETED" || t.status === "SUCCESS"
                                     ? "success"
                                     : t.status === "FAILED"
                                       ? "destructive"
@@ -809,8 +821,8 @@ function AdminPage() {
                             </Badge>
                           </TableCell>
                           <TableCell>
-                            <Badge variant={u.active ? "success" : "destructive"}>
-                              {u.active ? "ACTIVE" : "SUSPENDED"}
+                            <Badge variant={isUserActive(u) ? "success" : "destructive"}>
+                              {isUserActive(u) ? "ACTIVE" : u.accountStatus || "SUSPENDED"}
                             </Badge>
                           </TableCell>
                           <TableCell className="text-right">
@@ -835,7 +847,7 @@ function AdminPage() {
                                     <CheckCircle2 className="h-3.5 w-3.5" /> Approve KYC
                                   </Button>
                                 )}
-                                {u.active ? (
+                                {isUserActive(u) ? (
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -906,8 +918,10 @@ function AdminPage() {
                   className="h-9 rounded-md border border-input bg-card px-3 text-xs"
                 >
                   <option value="ALL">All Types</option>
-                  <option value="P2P_TRANSFER">P2P Transfer</option>
-                  <option value="MOBILE_RECHARGE">Mobile Recharge</option>
+                  <option value="P2P">P2P Transfer</option>
+                  <option value="QR">QR Payment</option>
+                  <option value="RECHARGE">Mobile Recharge</option>
+                  <option value="BILL">Utility Bill</option>
                   <option value="WALLET_TOPUP">Wallet Topup</option>
                 </select>
                 {/* Status Filter */}
@@ -917,7 +931,7 @@ function AdminPage() {
                   className="h-9 rounded-md border border-input bg-card px-3 text-xs"
                 >
                   <option value="ALL">All Statuses</option>
-                  <option value="SUCCESS">Success</option>
+                  <option value="COMPLETED">Completed</option>
                   <option value="FAILED">Failed</option>
                   <option value="PENDING">Pending</option>
                 </select>
@@ -960,7 +974,7 @@ function AdminPage() {
                           <TableCell>
                             <Badge
                               variant={
-                                t.status === "SUCCESS"
+                                t.status === "COMPLETED" || t.status === "SUCCESS"
                                   ? "success"
                                   : t.status === "FAILED"
                                     ? "destructive"

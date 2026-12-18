@@ -4,6 +4,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { AuthShell } from "@/components/auth-shell";
 import { Field, FormMessage } from "@/components/field";
 import { Button } from "@/components/ui/button";
+import { api } from "@/lib/api";
+import { friendlyError } from "@/lib/paytrack";
 
 export const Route = createFileRoute("/forgot-password")({
   head: () => ({
@@ -28,16 +30,20 @@ function ForgotPassword() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
-    if (!email.trim()) {
+    const trimmed = email.trim();
+    if (!trimmed) {
       setError("Please enter your email");
       return;
     }
     setLoading(true);
-    // In demo mode, show instant confirmation
-    setTimeout(() => {
-      setLoading(false);
+    try {
+      await api.forgotPassword(trimmed);
       setSent(true);
-    }, 500);
+    } catch (err) {
+      setError(friendlyError(err, "Unable to process password reset request."));
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -52,7 +58,7 @@ function ForgotPassword() {
     >
       {sent ? (
         <FormMessage tone="success">
-          If an account exists for {email}, a link is on its way. Open it to choose your new password.
+          If an account exists for {email.trim()}, a link is on its way. Open it to choose your new password.
         </FormMessage>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-5" noValidate>
