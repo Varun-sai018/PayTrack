@@ -62,3 +62,7 @@ node_modules/
 dist/
 .claude/
 
+# Playwright
+playwright-report/
+test-results/
+
