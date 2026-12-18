@@ -21,6 +21,9 @@ public class CategoryRule {
     @Column(name = "id", length = 36)
     private String id;
 
+    @Column(name = "user_id", length = 36)
+    private String userId;
+
     @Column(name = "keyword", nullable = false, length = 255)
     private String keyword;
 

@@ -36,6 +36,7 @@ public class BusinessException extends RuntimeException {
             case "FORBIDDEN" -> HttpStatus.FORBIDDEN;
             case "NOT_FOUND" -> HttpStatus.NOT_FOUND;
             case "CONFLICT", "DUPLICATE_RESOURCE" -> HttpStatus.CONFLICT;
+            case "SERVICE_UNAVAILABLE" -> HttpStatus.SERVICE_UNAVAILABLE;
             default -> HttpStatus.BAD_REQUEST;
         };
     }

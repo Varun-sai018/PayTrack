@@ -20,6 +20,9 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -289,5 +292,46 @@ class ExpenseServiceTest {
 
         assertThat(trend.getTrends()).hasSize(3);
         assertThat(trend.getTrends().get(0).getTotal()).isEqualByComparingTo("500.00");
+    }
+
+    @Test
+    void updateExpense_shouldUpdateManualExpense() {
+        Expense manual = Expense.builder()
+                .id(8L)
+                .userId("user-100")
+                .source("MANUAL")
+                .category("FOOD")
+                .amount(new BigDecimal("100.00"))
+                .description("Old desc")
+                .build();
+
+        when(expenseRepository.findByIdAndUserId(8L, "user-100")).thenReturn(Optional.of(manual));
+        when(expenseRepository.save(any(Expense.class))).thenAnswer(i -> i.getArgument(0));
+
+        ExpenseDto dto = ExpenseDto.builder()
+                .category("TRANSPORT")
+                .amount(new BigDecimal("250.50"))
+                .description("Updated cab")
+                .build();
+
+        ExpenseDto updated = expenseService.updateExpense(8L, dto);
+
+        assertThat(updated.getCategory()).isEqualTo("TRANSPORT");
+        assertThat(updated.getAmount()).isEqualByComparingTo("250.50");
+        assertThat(updated.getDescription()).isEqualTo("Updated cab");
+    }
+
+    @Test
+    void getExpenses_shouldRequestNewestFirstDescendingSort() {
+        when(expenseRepository.findByUserId(eq("user-100"), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of()));
+
+        expenseService.getExpenses(null, null, 0, 50);
+
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        verify(expenseRepository).findByUserId(eq("user-100"), captor.capture());
+        Pageable pageable = captor.getValue();
+        assertThat(pageable.getPageSize()).isEqualTo(50);
+        assertThat(pageable.getSort().getOrderFor("timestamp").getDirection()).isEqualTo(Sort.Direction.DESC);
     }
 }

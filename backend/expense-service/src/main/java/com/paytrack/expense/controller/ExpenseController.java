@@ -41,6 +41,14 @@ public class ExpenseController {
         return ResponseEntity.ok(ApiResponse.success(expense, "Expense retrieved successfully"));
     }
 
+    @PutMapping("/{id}")
+    public ResponseEntity<ApiResponse<ExpenseDto>> updateExpense(
+            @PathVariable Long id,
+            @Valid @RequestBody ExpenseDto expenseDto) {
+        ExpenseDto updated = expenseService.updateExpense(id, expenseDto);
+        return ResponseEntity.ok(ApiResponse.success(updated, "Expense updated successfully"));
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<ApiResponse<Void>> deleteExpense(@PathVariable Long id) {
         expenseService.deleteExpense(id);

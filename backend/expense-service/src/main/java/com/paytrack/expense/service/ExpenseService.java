@@ -9,9 +9,12 @@ import com.paytrack.expense.exception.ResourceNotFoundException;
 import com.paytrack.expense.repository.ExpenseRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,6 +23,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
@@ -30,6 +34,20 @@ public class ExpenseService {
 
     private final ExpenseRepository expenseRepository;
     private final CategoryEngine categoryEngine;
+
+    @Autowired(required = false)
+    private ExpenseBudgetService budgetService;
+
+    @Value("${paytrack.timezone:Asia/Kolkata}")
+    private String configuredTimezone = "Asia/Kolkata";
+
+    private ZoneId resolveZone() {
+        try {
+            return ZoneId.of(configuredTimezone != null && !configuredTimezone.isBlank() ? configuredTimezone : "Asia/Kolkata");
+        } catch (Exception ex) {
+            return ZoneId.of("Asia/Kolkata");
+        }
+    }
 
     @Transactional
     public void recordPaymentExpense(PaymentCompletedEvent event) {
@@ -45,6 +63,7 @@ public class ExpenseService {
         }
 
         CategoryEngine.ResolvedCategory resolved = categoryEngine.resolveCategory(
+                event.getUserId(),
                 event.getRequestedCategory(),
                 event.getNote(),
                 event.getType()
@@ -75,6 +94,9 @@ public class ExpenseService {
                 .build();
 
         expenseRepository.save(expense);
+        if (budgetService != null) {
+            budgetService.evaluateBudgetThreshold(expense.getUserId(), expense.getCategory(), expense.getTimestamp());
+        }
         log.info("Saved PAYMENT expense for txnRef {}: category={}, source={}", event.getTxnRef(), resolved.category(), resolved.categorySource());
     }
 
@@ -109,10 +131,13 @@ public class ExpenseService {
                 .amount(amount)
                 .currency(currency)
                 .status("APPROVED")
-                .timestamp(LocalDateTime.now())
+                .timestamp(LocalDateTime.now(resolveZone()))
                 .build();
 
         Expense saved = expenseRepository.save(expense);
+        if (budgetService != null) {
+            budgetService.evaluateBudgetThreshold(saved.getUserId(), saved.getCategory(), saved.getTimestamp());
+        }
         return convertToDto(saved);
     }
 
@@ -123,7 +148,11 @@ public class ExpenseService {
             throw new BusinessException("UNAUTHORIZED", "User identity missing");
         }
 
-        Pageable pageable = PageRequest.of(page, Math.min(size, 50));
+        Pageable pageable = PageRequest.of(
+                Math.max(page, 0),
+                Math.min(Math.max(size, 1), 50),
+                Sort.by(Sort.Direction.DESC, "timestamp", "id")
+        );
         Page<Expense> paged;
 
         if (month != null && !month.trim().isEmpty()) {
@@ -158,6 +187,46 @@ public class ExpenseService {
         Expense expense = expenseRepository.findByIdAndUserId(id, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Expense not found with ID: " + id));
         return convertToDto(expense);
+    }
+
+    @Transactional
+    public ExpenseDto updateExpense(Long id, ExpenseDto expenseDto) {
+        String userId = UserContextHolder.getUserId();
+        if (userId == null) {
+            throw new BusinessException("UNAUTHORIZED", "User identity missing");
+        }
+
+        Expense expense = expenseRepository.findByIdAndUserId(id, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Expense not found with ID: " + id));
+
+        if (!"MANUAL".equalsIgnoreCase(expense.getSource())) {
+            throw new BusinessException("VALIDATION_ERROR", "Only manual expenses can be edited directly");
+        }
+
+        if (expenseDto.getAmount() == null || expenseDto.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException("VALIDATION_ERROR", "Amount must be positive");
+        }
+
+        String category = expenseDto.getCategory() != null ? expenseDto.getCategory().trim().toUpperCase() : "OTHER";
+        if (!CategoryEngine.VALID_CATEGORIES.contains(category)) {
+            throw new BusinessException("VALIDATION_ERROR", "Invalid category: " + category);
+        }
+
+        String description = expenseDto.getDescription() != null ? expenseDto.getDescription().trim() : "";
+        if (description.isEmpty()) {
+            throw new BusinessException("VALIDATION_ERROR", "Description is required");
+        }
+
+        expense.setCategory(category);
+        expense.setAmount(expenseDto.getAmount().setScale(2, RoundingMode.HALF_UP));
+        expense.setDescription(description);
+
+        Expense updated = expenseRepository.save(expense);
+        if (budgetService != null) {
+            budgetService.evaluateBudgetThreshold(updated.getUserId(), updated.getCategory(), updated.getTimestamp());
+        }
+        log.info("Updated updated manual expense with id: {} for user: {}", id, userId);
+        return convertToDto(updated);
     }
 
     @Transactional
@@ -196,6 +265,9 @@ public class ExpenseService {
         expense.setCategory(newCategory);
         expense.setCategorySource("USER");
         Expense updated = expenseRepository.save(expense);
+        if (budgetService != null) {
+            budgetService.evaluateBudgetThreshold(updated.getUserId(), updated.getCategory(), updated.getTimestamp());
+        }
 
         log.info("Updated category for txnRef {} to {} by USER", txnRef, newCategory);
         return convertToDto(updated);
@@ -216,7 +288,7 @@ public class ExpenseService {
                 throw new BusinessException("VALIDATION_ERROR", "Invalid month format. Expected yyyy-MM");
             }
         } else {
-            ym = YearMonth.now();
+            ym = YearMonth.now(resolveZone());
         }
 
         LocalDateTime start = ym.atDay(1).atStartOfDay();
@@ -227,9 +299,9 @@ public class ExpenseService {
         Map<String, BigDecimal> categoryAmounts = new HashMap<>();
 
         for (Object[] row : rows) {
-            String cat = (String) row[0];
-            BigDecimal amt = (BigDecimal) row[1];
-            if (amt != null) {
+            String cat = row[0] != null ? row[0].toString() : "OTHER";
+            BigDecimal amt = toBigDecimal(row[1]);
+            if (amt != null && amt.compareTo(BigDecimal.ZERO) > 0) {
                 categoryAmounts.put(cat, amt);
                 total = total.add(amt);
             }
@@ -265,7 +337,7 @@ public class ExpenseService {
         }
 
         int count = Math.min(Math.max(months, 1), 12);
-        YearMonth current = YearMonth.now();
+        YearMonth current = YearMonth.now(resolveZone());
         List<TrendResponse.MonthlyTrendItem> trendItems = new ArrayList<>();
 
         for (int i = count - 1; i >= 0; i--) {
@@ -305,6 +377,12 @@ public class ExpenseService {
                 .totalCount(all.size())
                 .categoryTotals(categoryTotals)
                 .build();
+    }
+
+    private BigDecimal toBigDecimal(Object val) {
+        if (val == null) return null;
+        if (val instanceof BigDecimal bd) return bd;
+        return new BigDecimal(val.toString());
     }
 
     private ExpenseDto convertToDto(Expense expense) {

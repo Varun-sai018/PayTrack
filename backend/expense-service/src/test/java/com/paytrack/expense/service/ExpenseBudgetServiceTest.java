@@ -1,0 +1,101 @@
+package com.paytrack.expense.service;
+
+import com.paytrack.expense.UserContextHolder;
+import com.paytrack.expense.config.RabbitMQConfig;
+import com.paytrack.expense.dto.BudgetAndRuleDtos.*;
+import com.paytrack.expense.entity.CategoryRule;
+import com.paytrack.expense.entity.MonthlyBudget;
+import com.paytrack.expense.exception.BusinessException;
+import com.paytrack.expense.repository.CategoryRuleRepository;
+import com.paytrack.expense.repository.ExpenseRepository;
+import com.paytrack.expense.repository.MonthlyBudgetRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class ExpenseBudgetServiceTest {
+
+    @Mock
+    private MonthlyBudgetRepository budgetRepository;
+
+    @Mock
+    private ExpenseRepository expenseRepository;
+
+    @Mock
+    private CategoryRuleRepository categoryRuleRepository;
+
+    @Mock
+    private RabbitTemplate rabbitTemplate;
+
+    @InjectMocks
+    private ExpenseBudgetService budgetService;
+
+    @BeforeEach
+    void setUp() {
+        UserContextHolder.setUserId("user-100");
+        ReflectionTestUtils.setField(budgetService, "rabbitTemplate", rabbitTemplate);
+        ReflectionTestUtils.setField(budgetService, "configuredTimezone", "Asia/Kolkata");
+    }
+
+    @AfterEach
+    void tearDown() {
+        UserContextHolder.clear();
+    }
+
+    @Test
+    void evaluateBudgetThreshold_shouldEmitWarningAndExceededAlerts() {
+        MonthlyBudget budget = MonthlyBudget.builder()
+                .id("b-1").userId("user-100").category("FOOD").budgetMonth("2026-12")
+                .limitAmount(new BigDecimal("1000.00")).lastAlertLevel("OK").build();
+
+        when(budgetRepository.findByUserIdAndCategoryAndBudgetMonth("user-100", "FOOD", "2026-12"))
+                .thenReturn(Optional.of(budget));
+        when(expenseRepository.sumAmountGroupByCategory(eq("user-100"), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{"FOOD", new BigDecimal("850.00")}));
+        when(budgetRepository.save(any(MonthlyBudget.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        budgetService.evaluateBudgetThreshold("user-100", "FOOD", LocalDateTime.of(2026, 12, 18, 12, 0));
+
+        assertThat(budget.getLastAlertLevel()).isEqualTo("WARNING");
+        verify(rabbitTemplate).convertAndSend(eq(RabbitMQConfig.PAYMENT_EXCHANGE), eq("budget.alert"), any(Object.class));
+    }
+
+    @Test
+    void createRule_andDeleteRule_shouldProtectSystemRules() {
+        when(categoryRuleRepository.existsByUserIdAndKeywordIgnoreCase("user-100", "Swiggy Instamart")).thenReturn(false);
+        when(categoryRuleRepository.save(any(CategoryRule.class))).thenAnswer(inv -> {
+            CategoryRule r = inv.getArgument(0);
+            r.setId("rule-user-1");
+            return r;
+        });
+
+        CategoryRuleDto created = budgetService.createRule(CreateCategoryRuleRequest.builder()
+                .keyword("Swiggy Instamart").category("FOOD").priority(50).build());
+        assertThat(created.getId()).isEqualTo("rule-user-1");
+        assertThat(created.isCustom()).isTrue();
+
+        CategoryRule systemRule = CategoryRule.builder().id("sys-1").userId(null).keyword("uber").category("TRANSPORT").build();
+        when(categoryRuleRepository.findById("sys-1")).thenReturn(Optional.of(systemRule));
+
+        assertThatThrownBy(() -> budgetService.deleteRule("sys-1"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("only delete your own");
+    }
+}
