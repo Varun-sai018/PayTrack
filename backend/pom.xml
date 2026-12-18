@@ -54,6 +54,7 @@
         <module>wallet-service</module>
         <module>transaction-service</module>
         <module>expense-service</module>
+        <module>notification-service</module>
     </modules>
 
 </project>
