@@ -61,7 +61,17 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
 
         if (isPublicApi(path)) {
             log.info("Public API accessed: {}", path);
-            return chain.filter(exchange);
+            ServerWebExchange sanitizedPublicExchange = exchange.mutate()
+                    .request(r -> r.headers(h -> {
+                        h.remove("X-User-Id");
+                        h.remove("X-User-Email");
+                        h.remove("X-User-Roles");
+                        h.remove("X-User-Role");
+                        h.remove("X-Kyc-Status");
+                        h.set("X-Gateway-Secret", gatewaySecret);
+                    }))
+                    .build();
+            return chain.filter(sanitizedPublicExchange);
         }
 
         String authorizationHeader = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);

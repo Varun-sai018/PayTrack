@@ -9,6 +9,7 @@ volumes:
   mysql_wallet_data:
   mysql_transaction_data:
   mysql_expense_data:
+  mysql_notification_data:
   redis_data:
   rabbitmq_data:
 
@@ -93,6 +94,27 @@ services:
       - "3310:3306"
     volumes:
       - mysql_expense_data:/var/lib/mysql
+    networks:
+      - paytrack-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  mysql-notification:
+    image: mysql:8.0
+    container_name: paytrack-mysql-notification
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: paytrack_notification
+      MYSQL_USER: paytrack
+      MYSQL_PASSWORD: paytrack123
+    ports:
+      - "3311:3306"
+    volumes:
+      - mysql_notification_data:/var/lib/mysql
     networks:
       - paytrack-network
     healthcheck:
@@ -198,8 +220,6 @@ services:
       JWT_SECRET: a2V5LWlzLWEtc2VjcmV0LWZvci1obGQtand0LXNpZ25pbmctdHdvLWh1bmRyZWQtYml0cy1sb25nLXNlY3JldA==
     networks:
       - paytrack-network
-    ports:
-      - "8081:8081"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8081/actuator/health"]
       interval: 30s
@@ -227,8 +247,6 @@ services:
       INTERNAL_API_KEY: paytrack-internal-api-key-2026
     networks:
       - paytrack-network
-    ports:
-      - "8082:8082"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8082/actuator/health"]
       interval: 30s
@@ -256,8 +274,6 @@ services:
       INTERNAL_API_KEY: paytrack-internal-api-key-2026
     networks:
       - paytrack-network
-    ports:
-      - "8083:8083"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8083/actuator/health"]
       interval: 30s
@@ -285,10 +301,35 @@ services:
       INTERNAL_API_KEY: paytrack-internal-api-key-2026
     networks:
       - paytrack-network
-    ports:
-      - "8084:8084"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8084/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  notification-service:
+    image: paytrack-notification:latest
+    build:
+      context: ./backend/notification-service
+      dockerfile: Dockerfile
+    container_name: paytrack-notification
+    restart: always
+    depends_on:
+      - eureka-service
+      - mysql-notification
+      - rabbitmq
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql-notification:3306/paytrack_notification?createDatabaseIfNotExist=true
+      SPRING_DATASOURCE_USERNAME: paytrack
+      SPRING_DATASOURCE_PASSWORD: paytrack123
+      SPRING_RABBITMQ_HOST: rabbitmq
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-service:8761/eureka/
+      GATEWAY_SECRET: paytrack-internal-gateway-secret-2026
+      INTERNAL_API_KEY: paytrack-internal-api-key-2026
+    networks:
+      - paytrack-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8085/actuator/health"]
       interval: 30s
       timeout: 10s
       retries: 3

@@ -23,7 +23,9 @@ public class AuthorizationConfig {
                 Map.entry("GET:/api/expenses", List.of("ROLE_ADMIN", "ROLE_CUSTOMER")),
                 Map.entry("POST:/api/expenses", List.of("ROLE_ADMIN", "ROLE_CUSTOMER")),
                 Map.entry("PUT:/api/expenses", List.of("ROLE_ADMIN", "ROLE_CUSTOMER")),
-                Map.entry("DELETE:/api/expenses", List.of("ROLE_ADMIN", "ROLE_CUSTOMER"))
+                Map.entry("DELETE:/api/expenses", List.of("ROLE_ADMIN", "ROLE_CUSTOMER")),
+                Map.entry("GET:/api/notifications", List.of("ROLE_ADMIN", "ROLE_CUSTOMER")),
+                Map.entry("PUT:/api/notifications", List.of("ROLE_ADMIN", "ROLE_CUSTOMER"))
         );
     }
 }

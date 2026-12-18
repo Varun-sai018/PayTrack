@@ -54,6 +54,16 @@ spring:
                 name: expense-service-cb
                 fallbackUri: forward:/fallback/expense
 
+        - id: notification-service
+          uri: lb://notification-service
+          predicates:
+            - Path=/api/notifications/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: notification-service-cb
+                fallbackUri: forward:/fallback/notification
+
 eureka:
   instance:
     hostname: eureka-service

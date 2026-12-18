@@ -43,4 +43,10 @@ public class FallbackController {
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(createFallbackResponse("Expense Service is temporarily unavailable. Please try again later."));
     }
+
+    @RequestMapping("/notification")
+    public ResponseEntity<Map<String, Object>> notificationFallback() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(createFallbackResponse("Notification Service is temporarily unavailable. Please try again later."));
+    }
 }
