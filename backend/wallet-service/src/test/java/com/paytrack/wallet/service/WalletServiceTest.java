@@ -1,13 +1,16 @@
 package com.paytrack.wallet.service;
 
+import com.paytrack.wallet.UserContextHolder;
 import com.paytrack.wallet.dto.*;
 import com.paytrack.wallet.entity.LedgerEntry;
 import com.paytrack.wallet.entity.PaymentOrder;
 import com.paytrack.wallet.entity.Wallet;
+import com.paytrack.wallet.exception.BusinessException;
 import com.paytrack.wallet.exception.InsufficientBalanceException;
 import com.paytrack.wallet.repository.LedgerEntryRepository;
 import com.paytrack.wallet.repository.PaymentOrderRepository;
 import com.paytrack.wallet.repository.WalletRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,6 +18,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.crypto.Mac;
@@ -51,6 +58,12 @@ class WalletServiceTest {
     void setUp() {
         ReflectionTestUtils.setField(walletService, "gatewayKeyId", "test_key_id");
         ReflectionTestUtils.setField(walletService, "gatewayKeySecret", keySecret);
+        UserContextHolder.setKycStatus("APPROVED");
+    }
+
+    @AfterEach
+    void tearDown() {
+        UserContextHolder.clear();
     }
 
     @Test
@@ -277,5 +290,73 @@ class WalletServiceTest {
                 .hasMessageContaining("Invalid payment signature");
 
         assertThat(order.getStatus()).isEqualTo(PaymentOrder.OrderStatus.FAILED);
+    }
+
+    @Test
+    @DisplayName("Top-up endpoints should reject requests with 403 KYC_NOT_APPROVED when KYC is not approved")
+    void topup_whenKycNotApproved_shouldThrowForbidden() {
+        UserContextHolder.setKycStatus("PENDING");
+
+        TopupOrderRequest orderRequest = TopupOrderRequest.builder()
+                .amount(new BigDecimal("500.00"))
+                .build();
+
+        assertThatThrownBy(() -> walletService.createTopupOrder("user-100", orderRequest))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(be.getErrorCode()).isEqualTo("KYC_NOT_APPROVED");
+                });
+    }
+
+    @Test
+    @DisplayName("getOrCreateWallet should recover cleanly from concurrent DataIntegrityViolationException")
+    void getOrCreateWallet_concurrentInsert_shouldRecover() {
+        Wallet existing = Wallet.builder()
+                .id(10L)
+                .userId("user-race")
+                .balance(BigDecimal.ZERO)
+                .currency("INR")
+                .build();
+
+        when(walletRepository.findByUserId("user-race"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(existing));
+        when(walletRepository.save(any(Wallet.class)))
+                .thenThrow(new DataIntegrityViolationException("Duplicate entry"));
+
+        Wallet result = walletService.getOrCreateWallet("user-race");
+
+        assertThat(result).isNotNull();
+        assertThat(result.getId()).isEqualTo(10L);
+    }
+
+    @Test
+    @DisplayName("getStatement should return PagedResponse wrapper")
+    void getStatement_shouldReturnPagedResponse() {
+        Wallet userWallet = Wallet.builder()
+                .id(1L)
+                .userId("user-100")
+                .balance(new BigDecimal("100.00"))
+                .currency("INR")
+                .build();
+        LedgerEntry entry = LedgerEntry.builder()
+                .id("le-1")
+                .txnRef("TXN-1")
+                .entryType(LedgerEntry.EntryType.CREDIT)
+                .amount(new BigDecimal("100.00"))
+                .balanceAfter(new BigDecimal("100.00"))
+                .description("Test")
+                .build();
+
+        when(walletRepository.findByUserId("user-100")).thenReturn(Optional.of(userWallet));
+        when(ledgerEntryRepository.findByWalletIdOrderByCreatedAtDesc(eq(1L), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(entry)));
+
+        PagedResponse<StatementEntryDto> response = walletService.getStatement("user-100", 0, 10, null);
+
+        assertThat(response.getContent()).hasSize(1);
+        assertThat(response.getTotalElements()).isEqualTo(1);
     }
 }

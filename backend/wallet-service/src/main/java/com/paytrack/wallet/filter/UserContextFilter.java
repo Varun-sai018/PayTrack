@@ -61,6 +61,10 @@ public class UserContextFilter extends OncePerRequestFilter {
         if (userId != null && !userId.isBlank()) {
             UserContextHolder.setUserId(userId);
         }
+        String kycStatus = request.getHeader("X-Kyc-Status");
+        if (kycStatus != null && !kycStatus.isBlank()) {
+            UserContextHolder.setKycStatus(kycStatus);
+        }
 
         try {
             filterChain.doFilter(request, response);

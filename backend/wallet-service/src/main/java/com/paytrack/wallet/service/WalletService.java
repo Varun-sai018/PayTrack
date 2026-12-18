@@ -5,6 +5,7 @@ import com.paytrack.wallet.dto.*;
 import com.paytrack.wallet.entity.LedgerEntry;
 import com.paytrack.wallet.entity.PaymentOrder;
 import com.paytrack.wallet.entity.Wallet;
+import com.paytrack.wallet.exception.BusinessException;
 import com.paytrack.wallet.exception.InsufficientBalanceException;
 import com.paytrack.wallet.exception.ResourceNotFoundException;
 import com.paytrack.wallet.exception.WalletNotFoundException;
@@ -14,12 +15,18 @@ import com.paytrack.wallet.repository.WalletRepository;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -42,6 +49,9 @@ public class WalletService {
     private final WalletRepository walletRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
     private final PaymentOrderRepository paymentOrderRepository;
+
+    @Autowired(required = false)
+    private PlatformTransactionManager transactionManager;
 
     @Value("${paytrack.gateway.key-id:sandbox_key_paytrack_2026}")
     private String gatewayKeyId;
@@ -78,21 +88,36 @@ public class WalletService {
         return convertToDto(wallet);
     }
 
-    @Transactional
     public Wallet getOrCreateWallet(String userId) {
         return walletRepository.findByUserId(userId)
                 .orElseGet(() -> {
-                    Wallet newWallet = Wallet.builder()
-                            .userId(userId)
-                            .ownerType(Wallet.OwnerType.USER)
-                            .balance(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP))
-                            .currency("INR")
-                            .version(0L)
-                            .build();
-                    Wallet saved = walletRepository.save(newWallet);
-                    log.info("Initialized new INR wallet for user: {}", userId);
-                    return saved;
+                    try {
+                        if (transactionManager != null) {
+                            TransactionTemplate template = new TransactionTemplate(transactionManager);
+                            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                            return template.execute(status -> walletRepository.findByUserId(userId)
+                                    .orElseGet(() -> createNewUserWallet(userId)));
+                        }
+                        return createNewUserWallet(userId);
+                    } catch (DataIntegrityViolationException ex) {
+                        log.info("Wallet already initialized concurrently for user: {}", userId);
+                        return walletRepository.findByUserId(userId)
+                                .orElseThrow(() -> new WalletNotFoundException("Wallet not found for user: " + userId));
+                    }
                 });
+    }
+
+    private Wallet createNewUserWallet(String userId) {
+        Wallet newWallet = Wallet.builder()
+                .userId(userId)
+                .ownerType(Wallet.OwnerType.USER)
+                .balance(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP))
+                .currency("INR")
+                .version(0L)
+                .build();
+        Wallet saved = walletRepository.save(newWallet);
+        log.info("Initialized new INR wallet for user: {}", userId);
+        return saved;
     }
 
     @Transactional
@@ -113,7 +138,7 @@ public class WalletService {
         return convertToDto(walletRepository.save(wallet));
     }
 
-    public Page<StatementEntryDto> getStatement(String userId, int page, int size, String type) {
+    public PagedResponse<StatementEntryDto> getStatement(String userId, int page, int size, String type) {
         Wallet wallet = getOrCreateWallet(userId);
         Pageable pageable = PageRequest.of(page, Math.min(size, 50));
         Page<LedgerEntry> entries;
@@ -123,7 +148,7 @@ public class WalletService {
         } else {
             entries = ledgerEntryRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId(), pageable);
         }
-        return entries.map(this::convertToStatementDto);
+        return PagedResponse.from(entries.map(this::convertToStatementDto));
     }
 
     @Transactional
@@ -244,6 +269,7 @@ public class WalletService {
 
     @Transactional
     public TopupOrderResponse createTopupOrder(String userId, TopupOrderRequest request) {
+        validateApprovedKyc();
         BigDecimal amount = request.getAmount().setScale(2, RoundingMode.HALF_UP);
         if (amount.compareTo(BigDecimal.ONE) < 0) {
             throw new IllegalArgumentException("Top-up amount must be at least 1.00 INR");
@@ -273,6 +299,7 @@ public class WalletService {
 
     @Transactional
     public TopupVerifyResponse verifyTopup(String userId, TopupVerifyRequest request) {
+        validateApprovedKyc();
         PaymentOrder order = paymentOrderRepository.findByOrderId(request.getOrderId())
                 .orElseThrow(() -> new ResourceNotFoundException("Payment order not found: " + request.getOrderId()));
 
@@ -316,12 +343,12 @@ public class WalletService {
                 .description("Wallet top-up via " + request.getPaymentId())
                 .build();
 
-        InternalTransferResponse transferResponse = transfer(transferRequest);
-
-        log.info("Top-up verified and credited for user {}: order {}, new balance {}",
-                userId, order.getOrderId(), transferResponse.getSenderBalanceAfter());
+        transfer(transferRequest);
 
         Wallet updatedWallet = getOrCreateWallet(userId);
+
+        log.info("Top-up verified and credited for user {}: order {}, new balance {}",
+                userId, order.getOrderId(), updatedWallet.getBalance());
 
         return TopupVerifyResponse.builder()
                 .orderId(order.getOrderId())
@@ -372,6 +399,13 @@ public class WalletService {
                     .status("FAILED")
                     .failureReason(failureReason)
                     .build();
+        }
+    }
+
+    private void validateApprovedKyc() {
+        String kycStatus = UserContextHolder.getKycStatus();
+        if (!"APPROVED".equalsIgnoreCase(kycStatus)) {
+            throw new BusinessException("KYC_NOT_APPROVED", "Your KYC is not approved", HttpStatus.FORBIDDEN);
         }
     }
 

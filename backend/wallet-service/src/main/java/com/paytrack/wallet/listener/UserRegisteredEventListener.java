@@ -1,6 +1,5 @@
 package com.paytrack.wallet.listener;
 
-import com.paytrack.wallet.dto.CreateWalletRequest;
 import com.paytrack.wallet.event.UserRegisteredEvent;
 import com.paytrack.wallet.service.WalletService;
 import lombok.RequiredArgsConstructor;
@@ -21,16 +20,11 @@ public class UserRegisteredEventListener {
     public void handleUserRegistered(UserRegisteredEvent event) {
         log.info("Received user.registered event for userId: {}", event.getUserId());
 
-        // Create wallet automatically for new user with INR currency
         try {
-            CreateWalletRequest dto = CreateWalletRequest.builder()
-                    .userId(event.getUserId())
-                    .currency("INR")
-                    .build();
-            walletService.createWallet(dto);
-            log.info("Wallet created successfully in INR for user: {}", event.getUserId());
+            walletService.getOrCreateWallet(event.getUserId());
+            log.info("Wallet ensured in INR for user: {}", event.getUserId());
         } catch (Exception e) {
-            log.warn("Wallet initialization handled: user={}, error={}", event.getUserId(), e.getMessage());
+            log.warn("Wallet initialization skipped for user={}: {}", event.getUserId(), e.getMessage());
         }
     }
 }

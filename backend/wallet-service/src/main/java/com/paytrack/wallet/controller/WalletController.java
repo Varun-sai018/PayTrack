@@ -29,7 +29,7 @@ public class WalletController {
     }
 
     @GetMapping("/me/statement")
-    public ResponseEntity<ApiResponse<Page<StatementEntryDto>>> getMyStatement(
+    public ResponseEntity<ApiResponse<PagedResponse<StatementEntryDto>>> getMyStatement(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(required = false) String type) {
@@ -38,7 +38,7 @@ public class WalletController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(ApiResponse.error("User context missing", "UNAUTHORIZED"));
         }
-        Page<StatementEntryDto> statement = walletService.getStatement(userId, page, size, type);
+        PagedResponse<StatementEntryDto> statement = walletService.getStatement(userId, page, size, type);
         return ResponseEntity.ok(ApiResponse.success(statement, "Statement retrieved successfully"));
     }
 
