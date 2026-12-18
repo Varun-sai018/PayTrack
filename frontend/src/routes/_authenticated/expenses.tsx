@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Pencil, Plus, RefreshCw, Sparkles, Trash2, Users } from "lucide-react";
@@ -97,6 +97,8 @@ function Expenses() {
   const [deleting, setDeleting] = useState<Expense | null>(null);
   const [form, setForm] = useState<{ category: Category; amount: string; description: string }>({ category: "FOOD", amount: "", description: "" });
   const [formError, setFormError] = useState("");
+  const [createIdempotencyKey, setCreateIdempotencyKey] = useState(() => crypto.randomUUID());
+  const createLockRef = useRef(false);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["expenses"] });
   const expenses = category ? all.filter((e) => e.category === category) : all;
@@ -115,15 +117,20 @@ function Expenses() {
   }, [overallSummary]);
 
   const create = useMutation({
-    mutationFn: async (input: { category: Category; amount: number; description: string }) => {
+    mutationFn: async (input: { category: Category; amount: number; description: string; idempotencyKey: string }) => {
       await api.createExpense(input);
     },
     onSuccess: async () => {
+      createLockRef.current = false;
       setShowCreate(false);
       setForm({ category: "FOOD", amount: "", description: "" });
+      setCreateIdempotencyKey(crypto.randomUUID());
       await refresh();
     },
-    onError: (err) => setFormError(friendlyError(err, "Failed to create expense")),
+    onError: (err) => {
+      createLockRef.current = false;
+      setFormError(friendlyError(err, "Failed to create expense"));
+    },
   });
 
   const recategorise = useMutation({
@@ -164,11 +171,18 @@ function Expenses() {
 
   const submitCreate = (e: FormEvent) => {
     e.preventDefault();
+    if (createLockRef.current || create.isPending) return;
     setFormError("");
     const amount = parseFloat(form.amount);
     if (!amount || amount <= 0) return setFormError("Please enter a valid amount");
     if (!form.description.trim()) return setFormError("Description is required");
-    create.mutate({ category: form.category, amount, description: form.description.trim() });
+    createLockRef.current = true;
+    create.mutate({
+      category: form.category,
+      amount,
+      description: form.description.trim(),
+      idempotencyKey: createIdempotencyKey,
+    });
   };
 
   const submitEditManual = (e: FormEvent) => {
@@ -187,7 +201,9 @@ function Expenses() {
   const sortedEntries = [...summary.entries].sort((a, b) => b[1] - a[1]);
 
   const openCreate = () => {
+    createLockRef.current = false;
     setFormError("");
+    setCreateIdempotencyKey(crypto.randomUUID());
     setShowCreate(true);
   };
 
@@ -403,7 +419,13 @@ function Expenses() {
         )}
       </Card>
 
-      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+      <Dialog
+        open={showCreate}
+        onOpenChange={(open) => {
+          if (!open) createLockRef.current = false;
+          setShowCreate(open);
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Log an expense</DialogTitle>

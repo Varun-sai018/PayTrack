@@ -273,6 +273,20 @@ export function isTokenExpired(token: string): boolean {
   }
 }
 
+function getTokenKycClaim(token: string | null): string | null {
+  if (!token) return null;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3 || !parts[1]) return null;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const payload = JSON.parse(atob(padded)) as { kycStatus?: string };
+    return payload.kycStatus ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
   return localStorage.getItem(TOKEN_KEY);
@@ -478,6 +492,28 @@ export const api = {
     try {
       const data = await apiFetch<any>("/api/auth/me");
       if (data) {
+        // Automatically refresh JWT if backend KYC status progressed since the token was issued
+        const currentToken = getToken();
+        const refreshToken = getRefreshToken();
+        const tokenKyc = getTokenKycClaim(currentToken);
+        if (refreshToken && data.kycStatus && tokenKyc && tokenKyc !== data.kycStatus) {
+          try {
+            const refreshRes = await fetch("/api/auth/refresh", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ refreshToken }),
+            });
+            if (refreshRes.ok) {
+              const refreshJson = await refreshRes.json().catch(() => null);
+              const nextAccessToken = refreshJson?.data?.accessToken || refreshJson?.accessToken;
+              if (nextAccessToken && typeof window !== "undefined") {
+                localStorage.setItem(TOKEN_KEY, nextAccessToken);
+              }
+            }
+          } catch {
+            // Non-fatal: next explicit refresh or login will update claims
+          }
+        }
         const updatedUser: User = { ...user, ...data };
         if (typeof window !== "undefined") {
           localStorage.setItem(USER_KEY, JSON.stringify(updatedUser));
@@ -773,10 +809,20 @@ export const api = {
     return { trends };
   },
 
-  async createExpense(input: { category: string; amount: number; description: string }): Promise<Expense> {
+  async createExpense(input: {
+    category: string;
+    amount: number;
+    description: string;
+    idempotencyKey?: string;
+  }): Promise<Expense> {
     return apiFetch<any>("/api/expenses", {
       method: "POST",
-      body: JSON.stringify(input),
+      ...(input.idempotencyKey ? { headers: { "Idempotency-Key": input.idempotencyKey } } : {}),
+      body: JSON.stringify({
+        category: input.category,
+        amount: input.amount,
+        description: input.description,
+      }),
     });
   },
 
@@ -949,7 +995,7 @@ export const api = {
   // Admin APIs
   async getAdminUsers(params?: { page?: number | undefined; size?: number | undefined; status?: string | undefined }): Promise<AdminUser[]> {
     const page = params?.page ?? 0;
-    const size = params?.size ?? 50;
+    const size = params?.size ?? 200;
     let url = `/api/auth/admin/users?page=${page}&size=${size}`;
     if (params?.status) {
       url += `&status=${encodeURIComponent(params.status)}`;
@@ -1061,7 +1107,7 @@ export const api = {
     to?: string;
   }): Promise<{ rows: Transaction[]; total: number }> {
     const page = params?.page ?? 0;
-    const size = params?.size ?? 50;
+    const size = params?.size ?? 100;
     const q: string[] = [`page=${page}`, `size=${size}`];
     if (params?.status) q.push(`status=${encodeURIComponent(params.status)}`);
     if (params?.type) q.push(`type=${encodeURIComponent(params.type)}`);

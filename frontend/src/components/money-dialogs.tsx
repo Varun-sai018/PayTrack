@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Download, Lock, QrCode, Zap } from "lucide-react";
+import { AlertTriangle, Check, Copy, Download, Lock, QrCode, Zap } from "lucide-react";
 import { toast } from "sonner";
 
 import { Field, FormMessage, NativeSelect } from "@/components/field";
@@ -170,7 +170,7 @@ export function TransferDialog({ open, onOpenChange }: DialogProps) {
   const invalidate = useInvalidateMoney();
   const { data: profile } = useQuery(profileQuery);
   const [form, setForm] = useState({ receiverUpiId: "", amount: "", note: "", category: "OTHER" as Category, mpin: "" });
-  const [preview, setPreview] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ maskedName: string; kycApproved: boolean } | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -197,8 +197,10 @@ export function TransferDialog({ open, onOpenChange }: DialogProps) {
     try {
       const match = await api.lookupUpi(upi);
       setLookupLoading(false);
-      if (match && (match.maskedName || match.masked_name)) {
-        setPreview(match.maskedName || match.masked_name);
+      const maskedName = match?.maskedName || match?.masked_name;
+      if (maskedName) {
+        const kycStatus = match.kycStatus || match.kyc_status;
+        setPreview({ maskedName, kycApproved: kycStatus === "APPROVED" });
         setError("");
       } else {
         setPreview(null);
@@ -265,10 +267,19 @@ export function TransferDialog({ open, onOpenChange }: DialogProps) {
               autoFocus
             />
             {lookupLoading && <p className="mt-1 text-xs text-muted-foreground">Verifying recipient...</p>}
-            {preview && (
+            {preview && preview.kycApproved && (
               <div className="mt-2 flex items-center justify-between rounded-xl bg-success/10 px-3.5 py-2.5 text-sm">
                 <span className="text-muted-foreground">Paying</span>
-                <span className="font-medium text-success">{preview} ✓</span>
+                <span className="font-medium text-success">{preview.maskedName} ✓</span>
+              </div>
+            )}
+            {preview && !preview.kycApproved && (
+              <div className="mt-2 flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div>
+                  <p className="font-medium">Recipient KYC is pending — transfers cannot settle yet</p>
+                  <p className="text-muted-foreground">Matched recipient: {preview.maskedName}</p>
+                </div>
               </div>
             )}
           </div>
@@ -565,6 +576,7 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
   const { data: profile } = useQuery(profileQuery);
   const [form, setForm] = useState({ qrPayload: "", amount: "", note: "", category: "OTHER" as Category, mpin: "" });
   const [verifiedReceiver, setVerifiedReceiver] = useState<string | null>(null);
+  const [verifiedKycApproved, setVerifiedKycApproved] = useState(true);
   const [lookupError, setLookupError] = useState("");
   const [lookupLoading, setLookupLoading] = useState(false);
   const [error, setError] = useState("");
@@ -579,6 +591,7 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
     if (open) {
       setForm({ qrPayload: "", amount: "", note: "", category: "OTHER", mpin: "" });
       setVerifiedReceiver(null);
+      setVerifiedKycApproved(true);
       setLookupError("");
       setError("");
       setSuccess("");
@@ -589,6 +602,7 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
   useEffect(() => {
     if (!parsed) {
       setVerifiedReceiver(null);
+      setVerifiedKycApproved(true);
       setLookupError("");
       return;
     }
@@ -609,7 +623,9 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
         setLookupLoading(false);
         const name = match?.maskedName || match?.masked_name || parsed.receiverName;
         if (name) {
+          const kycStatus = match?.kycStatus || match?.kyc_status;
           setVerifiedReceiver(name);
+          setVerifiedKycApproved(!kycStatus || kycStatus === "APPROVED");
           setLookupError("");
         } else {
           setVerifiedReceiver(null);
@@ -684,9 +700,20 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
             />
             {lookupLoading && <p className="mt-1 text-xs text-muted-foreground">Verifying QR recipient...</p>}
             {parsed && verifiedReceiver && (
-              <div className="mt-2 flex items-center justify-between rounded-xl bg-success/10 px-3.5 py-2.5 text-sm">
+              <div
+                className={cn(
+                  "mt-2 flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm",
+                  verifiedKycApproved ? "bg-success/10" : "border border-warning/30 bg-warning/10",
+                )}
+              >
                 <div>
-                  <p className="font-medium text-success">{verifiedReceiver} ✓</p>
+                  {verifiedKycApproved ? (
+                    <p className="font-medium text-success">{verifiedReceiver} ✓</p>
+                  ) : (
+                    <p className="font-medium text-warning">
+                      {verifiedReceiver} — Recipient KYC is pending — transfers cannot settle yet
+                    </p>
+                  )}
                   <p className="font-mono text-xs text-muted-foreground">{parsed.upiId}</p>
                 </div>
                 {lockedAmount !== null && <span className="num font-semibold text-foreground">{formatINR(lockedAmount)}</span>}

@@ -4,7 +4,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { AuthShell } from "@/components/auth-shell";
 import { Field, FormMessage } from "@/components/field";
 import { Button } from "@/components/ui/button";
-import { api, isAuthenticated } from "@/lib/api";
+import { api, getUser, isAuthenticated } from "@/lib/api";
 import { friendlyError } from "@/lib/paytrack";
 
 type LoginSearch = { redirect?: string; registered?: boolean };
@@ -43,7 +43,7 @@ function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const target = redirect ?? "/dashboard";
+  const target = redirect ?? (getUser()?.role === "ROLE_ADMIN" ? "/admin" : "/dashboard");
 
   useEffect(() => {
     if (isAuthenticated()) {
@@ -58,7 +58,8 @@ function Login() {
     try {
       await api.login({ email: email.trim(), password });
       setLoading(false);
-      await navigate({ to: target, replace: true });
+      const nextTarget = redirect ?? (getUser()?.role === "ROLE_ADMIN" ? "/admin" : "/dashboard");
+      await navigate({ to: nextTarget, replace: true });
     } catch (err: any) {
       setLoading(false);
       setError(friendlyError(err, "Login failed. Please check your credentials."));
