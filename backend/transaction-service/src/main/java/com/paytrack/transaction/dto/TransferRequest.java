@@ -26,4 +26,7 @@ public class TransferRequest {
     private String note;
 
     private String category; // Optional: one of the category enum values
+
+    @lombok.ToString.Exclude
+    private String mpin;
 }

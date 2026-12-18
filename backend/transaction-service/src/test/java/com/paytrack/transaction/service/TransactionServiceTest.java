@@ -4,9 +4,11 @@ import com.paytrack.transaction.UserContextHolder;
 import com.paytrack.transaction.client.AuthClient;
 import com.paytrack.transaction.client.WalletClient;
 import com.paytrack.transaction.dto.*;
+import com.paytrack.transaction.entity.BillPayment;
 import com.paytrack.transaction.entity.Recharge;
 import com.paytrack.transaction.entity.Transaction;
 import com.paytrack.transaction.exception.BusinessException;
+import com.paytrack.transaction.repository.BillPaymentRepository;
 import com.paytrack.transaction.repository.RechargeRepository;
 import com.paytrack.transaction.repository.TransactionRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -23,6 +25,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.Set;
+
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -292,6 +299,59 @@ class TransactionServiceTest {
     }
 
     @Test
+    void qrPayRequest_shouldPassBeanValidationForGeneratedPayloads() {
+        Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
+
+        QrPayRequest withAmount = QrPayRequest.builder()
+                .qrPayload("upi://pay?pa=alice.sharma-1@paytrack&pn=Alice Sharma&am=250.00&cu=INR")
+                .build();
+        QrPayRequest withoutAmount = QrPayRequest.builder()
+                .qrPayload("upi://pay?pa=alice.sharma@paytrack&pn=Alice Sharma&cu=INR")
+                .amount(new BigDecimal("100.00"))
+                .build();
+        QrPayRequest invalidScheme = QrPayRequest.builder()
+                .qrPayload("http://example.com?pa=alice@paytrack")
+                .build();
+
+        Set<ConstraintViolation<QrPayRequest>> v1 = validator.validate(withAmount);
+        Set<ConstraintViolation<QrPayRequest>> v2 = validator.validate(withoutAmount);
+        Set<ConstraintViolation<QrPayRequest>> v3 = validator.validate(invalidScheme);
+
+        assertThat(v1).isEmpty();
+        assertThat(v2).isEmpty();
+        assertThat(v3).isNotEmpty();
+    }
+
+    @Test
+    void qrPay_shouldThrowValidationErrorWhenQrAmountIsMalformed() {
+        QrPayRequest request = QrPayRequest.builder()
+                .qrPayload("upi://pay?pa=receiver.user@paytrack&pn=Receiver&am=notanumber&cu=INR")
+                .build();
+
+        assertThatThrownBy(() -> transactionService.qrPay("sender-123", idempotencyKey, request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("Invalid amount in QR payload");
+    }
+
+    @Test
+    void qrGenerate_shouldRejectNegativeAmount() {
+        UserLookupDto senderDto = UserLookupDto.builder()
+                .userId("sender-123")
+                .fullName("Sender User")
+                .upiId("sender.user@paytrack")
+                .build();
+        when(authClient.getCurrentUser("sender-123")).thenReturn(ApiResponse.success(senderDto));
+
+        QrGenerateRequest request = QrGenerateRequest.builder()
+                .amount(new BigDecimal("-10.00"))
+                .build();
+
+        assertThatThrownBy(() -> transactionService.qrGenerate("sender-123", request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("greater than zero");
+    }
+
+    @Test
     void recharge_shouldDebitWalletAndCallOperator() {
         // Given
         RechargeRequest request = RechargeRequest.builder()
@@ -397,5 +457,109 @@ class TransactionServiceTest {
         assertThatThrownBy(() -> transactionService.recharge("sender-123", idempotencyKey, invalidOperator))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("Invalid operator");
+    }
+
+    @Test
+    void getAdminAllTransactions_shouldFilterTypeStatusDateAndPopulateSenderUpi() {
+        UserContextHolder.setRole("ROLE_ADMIN");
+
+        Transaction p2pCompleted = Transaction.builder()
+                .id(1L)
+                .txnRef("TXN001")
+                .userId("sender-1")
+                .senderUpiId("sender.one@paytrack")
+                .receiverUpiId("alice.sharma@paytrack")
+                .type("P2P")
+                .status("COMPLETED")
+                .amount(new BigDecimal("150.00"))
+                .timestamp(LocalDateTime.of(2026, 12, 18, 10, 0))
+                .build();
+
+        Transaction rechargeFailed = Transaction.builder()
+                .id(2L)
+                .txnRef("TXN002")
+                .userId("sender-2")
+                .type("RECHARGE")
+                .status("FAILED")
+                .amount(new BigDecimal("199.00"))
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0))
+                .build();
+
+        when(transactionRepository.findAll()).thenReturn(java.util.List.of(p2pCompleted, rechargeFailed));
+        when(authClient.getCurrentUser("sender-2")).thenReturn(ApiResponse.success(
+                UserLookupDto.builder().userId("sender-2").upiId("sender.two@paytrack").build()));
+
+        java.util.List<TransactionDto> filteredP2p = transactionService.getAdminAllTransactions(
+                0, 20, "SUCCESS", "P2P_TRANSFER", "2026-12-15", "2026-12-19");
+
+        assertThat(filteredP2p).hasSize(1);
+        assertThat(filteredP2p.get(0).getTxnRef()).isEqualTo("TXN001");
+        assertThat(filteredP2p.get(0).getSenderUpiId()).isEqualTo("sender.one@paytrack");
+
+        java.util.List<TransactionDto> filteredRecharge = transactionService.getAdminAllTransactions(
+                0, 20, "FAILED", "MOBILE_RECHARGE", null, null);
+
+        assertThat(filteredRecharge).hasSize(1);
+        assertThat(filteredRecharge.get(0).getTxnRef()).isEqualTo("TXN002");
+        assertThat(filteredRecharge.get(0).getSenderUpiId()).isEqualTo("sender.two@paytrack");
+    }
+
+    @Test
+    void transfer_shouldRejectWhenMpinVerificationFails() {
+        TransferRequest request = TransferRequest.builder()
+                .receiverUpiId("receiver.user@paytrack")
+                .amount(new BigDecimal("100.00"))
+                .mpin("0000")
+                .build();
+
+        when(authClient.verifyMpin(eq("sender-123"), any(VerifyMpinRequest.class)))
+                .thenReturn(ApiResponse.<MpinVerifyResponse>builder()
+                        .success(false)
+                        .errorCode("INVALID_MPIN")
+                        .message("Incorrect Wallet MPIN (4 attempts remaining)")
+                        .build());
+
+        assertThatThrownBy(() -> transactionService.transfer("sender-123", idempotencyKey, request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("Incorrect Wallet MPIN");
+        verify(walletClient, never()).internalTransfer(anyString(), any());
+    }
+
+    @Test
+    void payBill_shouldDebitWalletAndSaveBillPayment() {
+        BillPaymentRepository billPaymentRepository = mock(BillPaymentRepository.class);
+        ReflectionTestUtils.setField(transactionService, "billPaymentRepository", billPaymentRepository);
+
+        BillPayRequest request = BillPayRequest.builder()
+                .billerCategory("ELECTRICITY")
+                .providerName("Tata Power")
+                .consumerNumber("TPWR123456")
+                .amount(new BigDecimal("450.00"))
+                .mpin("2468")
+                .build();
+
+        when(transactionRepository.findByUserIdAndIdempotencyKey(anyString(), anyString())).thenReturn(Optional.empty());
+        when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> {
+            Transaction t = inv.getArgument(0);
+            t.setId(25L);
+            return t;
+        });
+        when(walletClient.internalTransfer(anyString(), any(InternalTransferRequest.class)))
+                .thenReturn(ApiResponse.success(InternalTransferResponse.builder()
+                        .txnRef("TXN-BILL-DEBIT")
+                        .status("COMPLETED")
+                        .senderBalanceAfter(new BigDecimal("550.00"))
+                        .build()));
+        when(billPaymentRepository.save(any(BillPayment.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        BillPayResponse result = transactionService.payBill("sender-123", idempotencyKey, request);
+
+        assertThat(result.getStatus()).isEqualTo("COMPLETED");
+        assertThat(result.getBillerCategory()).isEqualTo("ELECTRICITY");
+        assertThat(result.getProviderName()).isEqualTo("Tata Power");
+        assertThat(result.getConsumerNumber()).isEqualTo("TPWR123456");
+        assertThat(result.getBillerRef()).startsWith("BILL");
+        verify(billPaymentRepository).save(any(BillPayment.class));
+        verify(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
     }
 }

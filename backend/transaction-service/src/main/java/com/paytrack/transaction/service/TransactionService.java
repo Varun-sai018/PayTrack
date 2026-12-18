@@ -6,17 +6,20 @@ import com.paytrack.transaction.client.AuthClient;
 import com.paytrack.transaction.client.WalletClient;
 import com.paytrack.transaction.config.RabbitMQConfig;
 import com.paytrack.transaction.dto.*;
+import com.paytrack.transaction.entity.BillPayment;
 import com.paytrack.transaction.entity.Recharge;
 import com.paytrack.transaction.entity.Transaction;
 import com.paytrack.transaction.event.PaymentCompletedEvent;
 import com.paytrack.transaction.exception.BusinessException;
 import com.paytrack.transaction.exception.ResourceNotFoundException;
+import com.paytrack.transaction.repository.BillPaymentRepository;
 import com.paytrack.transaction.repository.RechargeRepository;
 import com.paytrack.transaction.repository.TransactionRepository;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -28,6 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -46,6 +51,9 @@ public class TransactionService {
     private final RabbitTemplate rabbitTemplate;
     private final RechargeOperator rechargeOperator;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+
+    @Autowired(required = false)
+    private BillPaymentRepository billPaymentRepository;
 
     @Value("${paytrack.limits.min-amount:1.00}")
     private BigDecimal minAmount;
@@ -77,6 +85,9 @@ public class TransactionService {
 
         // 2. Validate amount
         BigDecimal amount = validateAndScaleAmount(request.getAmount(), minAmount, maxTransactionLimit);
+
+        // 3. Verify Wallet MPIN (Redis lockout enforced by auth-service)
+        validateAndVerifyMpin(userId, request.getMpin());
 
         // 3. Lookup receiver by UPI ID via Auth service
         UserLookupDto receiver = lookupReceiverByUpi(request.getReceiverUpiId());
@@ -115,6 +126,7 @@ public class TransactionService {
         String txnRef = generateTxnRef();
         Transaction transaction = Transaction.builder()
                 .userId(userId)
+                .senderUpiId(resolveUserUpi(userId))
                 .txnRef(txnRef)
                 .idempotencyKey(idempotencyKey)
                 .requestHash(requestHash)
@@ -201,13 +213,18 @@ public class TransactionService {
             throw new BusinessException("VALIDATION_ERROR", "User does not have a registered UPI ID");
         }
         String name = user.getDisplayName();
+        String safeName = name != null ? name.replace("&", " ").replace("=", " ").trim() : upiId;
+
+        BigDecimal validatedAmount = null;
+        if (request != null && request.getAmount() != null) {
+            validatedAmount = validateAndScaleAmount(request.getAmount(), minAmount, maxTransactionLimit);
+        }
 
         StringBuilder qr = new StringBuilder("upi://pay?pa=").append(upiId)
-                .append("&pn=").append(name);
+                .append("&pn=").append(safeName);
 
-        if (request != null && request.getAmount() != null) {
-            BigDecimal amt = request.getAmount().setScale(2, RoundingMode.HALF_UP);
-            qr.append("&am=").append(amt);
+        if (validatedAmount != null) {
+            qr.append("&am=").append(validatedAmount);
         }
         qr.append("&cu=INR");
 
@@ -215,7 +232,7 @@ public class TransactionService {
                 .qrPayload(qr.toString())
                 .upiId(upiId)
                 .receiverName(name)
-                .amount(request != null ? request.getAmount() : null)
+                .amount(validatedAmount)
                 .build();
     }
 
@@ -225,7 +242,7 @@ public class TransactionService {
 
         validateSenderKyc();
 
-        String qrPayload = request.getQrPayload();
+        String qrPayload = request.getQrPayload() != null ? request.getQrPayload().trim() : null;
         if (qrPayload == null || !qrPayload.startsWith("upi://pay?")) {
             throw new BusinessException("INVALID_SIGNATURE", "Invalid QR payload scheme");
         }
@@ -235,16 +252,22 @@ public class TransactionService {
         String cu = params.get("cu");
         String amStr = params.get("am");
 
-        if (pa == null || pa.isEmpty()) {
+        if (pa == null || pa.isBlank()) {
             throw new BusinessException("INVALID_SIGNATURE", "UPI ID (pa) missing from QR payload");
         }
+        pa = pa.trim().toLowerCase();
         if (!"INR".equalsIgnoreCase(cu)) {
             throw new BusinessException("INVALID_SIGNATURE", "QR currency must be INR");
         }
 
         BigDecimal finalAmount = request.getAmount();
-        if (amStr != null && !amStr.isEmpty()) {
-            BigDecimal qrAmount = new BigDecimal(amStr).setScale(2, RoundingMode.HALF_UP);
+        if (amStr != null && !amStr.isBlank()) {
+            BigDecimal qrAmount;
+            try {
+                qrAmount = new BigDecimal(amStr.trim()).setScale(2, RoundingMode.HALF_UP);
+            } catch (NumberFormatException ex) {
+                throw new BusinessException("VALIDATION_ERROR", "Invalid amount in QR payload");
+            }
             if (finalAmount != null && finalAmount.setScale(2, RoundingMode.HALF_UP).compareTo(qrAmount) != 0) {
                 throw new BusinessException("VALIDATION_ERROR", "Request amount does not match amount specified in QR payload");
             }
@@ -256,6 +279,7 @@ public class TransactionService {
         }
 
         finalAmount = validateAndScaleAmount(finalAmount, minAmount, maxTransactionLimit);
+        validateAndVerifyMpin(userId, request.getMpin());
 
         UserLookupDto receiver = lookupReceiverByUpi(pa);
         if (!"ACTIVE".equalsIgnoreCase(receiver.getAccountStatus())) {
@@ -287,6 +311,7 @@ public class TransactionService {
         String txnRef = generateTxnRef();
         Transaction transaction = Transaction.builder()
                 .userId(userId)
+                .senderUpiId(resolveUserUpi(userId))
                 .txnRef(txnRef)
                 .idempotencyKey(idempotencyKey)
                 .requestHash(requestHash)
@@ -368,6 +393,7 @@ public class TransactionService {
         }
 
         BigDecimal amount = validateAndScaleAmount(request.getAmount(), minRechargeAmount, maxRechargeAmount);
+        validateAndVerifyMpin(userId, request.getMpin());
         validateDailyLimits(userId, amount);
 
         String requestHash = computeRequestHash(request);
@@ -393,6 +419,7 @@ public class TransactionService {
         String txnRef = generateTxnRef();
         Transaction transaction = Transaction.builder()
                 .userId(userId)
+                .senderUpiId(resolveUserUpi(userId))
                 .txnRef(txnRef)
                 .idempotencyKey(idempotencyKey)
                 .requestHash(requestHash)
@@ -491,6 +518,126 @@ public class TransactionService {
         }
     }
 
+    @Transactional
+    public BillPayResponse payBill(String userId, String idempotencyKey, BillPayRequest request) {
+        validateSenderKyc();
+
+        String billerCategory = request.getBillerCategory() != null ? request.getBillerCategory().trim().toUpperCase() : "";
+        if (!billerCategory.matches("^(ELECTRICITY|DTH|BROADBAND)$")) {
+            throw new BusinessException("VALIDATION_ERROR", "Biller category must be ELECTRICITY, DTH, or BROADBAND");
+        }
+        String providerName = request.getProviderName() != null ? request.getProviderName().trim() : "";
+        if (providerName.isEmpty()) {
+            throw new BusinessException("VALIDATION_ERROR", "Provider name is required");
+        }
+        String consumerNumber = request.getConsumerNumber() != null ? request.getConsumerNumber().trim().toUpperCase() : "";
+        if (!consumerNumber.matches("^[A-Za-z0-9-]{6,24}$")) {
+            throw new BusinessException("VALIDATION_ERROR", "Consumer number must be 6-24 alphanumeric/hyphen characters");
+        }
+
+        BigDecimal amount = validateAndScaleAmount(request.getAmount(), minRechargeAmount, maxTransactionLimit);
+        validateAndVerifyMpin(userId, request.getMpin());
+        validateDailyLimits(userId, amount);
+
+        String requestHash = computeRequestHash(request);
+        if (idempotencyKey != null && !idempotencyKey.trim().isEmpty()) {
+            Optional<Transaction> existingOpt = transactionRepository.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
+            if (existingOpt.isPresent()) {
+                Transaction existing = existingOpt.get();
+                if (existing.getRequestHash() != null && existing.getRequestHash().equals(requestHash)) {
+                    log.info("Idempotent replay for bill payment txnRef: {}", existing.getTxnRef());
+                    Optional<BillPayment> billOpt = billPaymentRepository != null
+                            ? billPaymentRepository.findByTxnId(existing.getId())
+                            : Optional.empty();
+                    return BillPayResponse.builder()
+                            .txnRef(existing.getTxnRef())
+                            .status(existing.getStatus())
+                            .billerCategory(billOpt.map(BillPayment::getBillerCategory).orElse(billerCategory))
+                            .providerName(billOpt.map(BillPayment::getProviderName).orElse(providerName))
+                            .consumerNumber(billOpt.map(BillPayment::getConsumerNumber).orElse(consumerNumber))
+                            .billerRef(billOpt.map(BillPayment::getBillerRef).orElse(null))
+                            .amount(existing.getAmount())
+                            .createdAt(existing.getTimestamp())
+                            .build();
+                }
+                throw new BusinessException("IDEMPOTENCY_KEY_REUSED", "Idempotency key already used with different request");
+            }
+        }
+
+        String txnRef = generateTxnRef();
+        Transaction transaction = Transaction.builder()
+                .userId(userId)
+                .senderUpiId(resolveUserUpi(userId))
+                .txnRef(txnRef)
+                .idempotencyKey(idempotencyKey)
+                .requestHash(requestHash)
+                .amount(amount)
+                .currency("INR")
+                .type("BILL")
+                .status("PENDING")
+                .description(billerCategory + " bill: " + providerName + " (" + consumerNumber + ")")
+                .requestedCategory(request.getCategory() != null && !request.getCategory().isBlank() ? request.getCategory().trim().toUpperCase() : "UTILITIES")
+                .timestamp(LocalDateTime.now())
+                .build();
+
+        transaction = transactionRepository.save(transaction);
+
+        try {
+            InternalTransferRequest debitRequest = InternalTransferRequest.builder()
+                    .txnRef(txnRef + "-DEBIT")
+                    .fromUserId(userId)
+                    .toSystemWallet("OPERATOR")
+                    .amount(amount)
+                    .description("Utility bill debit to OPERATOR")
+                    .build();
+
+            ApiResponse<InternalTransferResponse> debitResp = walletClient.internalTransfer(internalApiKey, debitRequest);
+            if (debitResp == null || !debitResp.isSuccess()) {
+                transaction.setStatus("FAILED");
+                transaction.setFailureReason("WALLET_DEBIT_FAILED");
+                transactionRepository.save(transaction);
+                throw new BusinessException("INSUFFICIENT_BALANCE", "Wallet debit failed for bill payment");
+            }
+        } catch (FeignException ex) {
+            transaction.setStatus("FAILED");
+            transaction.setFailureReason(ex.status() == 422 ? "INSUFFICIENT_BALANCE" : "WALLET_UNAVAILABLE");
+            transactionRepository.save(transaction);
+            if (ex.status() == 422) {
+                throw new BusinessException("INSUFFICIENT_BALANCE", "Insufficient balance for bill payment");
+            }
+            throw new BusinessException("SERVICE_UNAVAILABLE", "Wallet service unavailable for bill payment", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+
+        String billerRef = "BILL" + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
+        transaction.setStatus("COMPLETED");
+        transaction = transactionRepository.save(transaction);
+
+        if (billPaymentRepository != null) {
+            billPaymentRepository.save(BillPayment.builder()
+                    .txnId(transaction.getId())
+                    .txnRef(txnRef)
+                    .billerCategory(billerCategory)
+                    .providerName(providerName)
+                    .consumerNumber(consumerNumber)
+                    .billerRef(billerRef)
+                    .createdAt(LocalDateTime.now())
+                    .build());
+        }
+
+        publishPaymentCompleted(transaction);
+
+        return BillPayResponse.builder()
+                .txnRef(txnRef)
+                .status("COMPLETED")
+                .billerCategory(billerCategory)
+                .providerName(providerName)
+                .consumerNumber(consumerNumber)
+                .billerRef(billerRef)
+                .amount(amount)
+                .createdAt(transaction.getTimestamp())
+                .build();
+    }
+
     public List<TransactionDto> getAllTransactionsByUser(int page, int size) {
         String userId = UserContextHolder.getUserId();
         if (userId == null) {
@@ -498,7 +645,10 @@ public class TransactionService {
         }
         Pageable pageable = PageRequest.of(page, Math.min(size, 50));
         Page<Transaction> paged = transactionRepository.findBySenderOrReceiver(userId, pageable);
-        return paged.getContent().stream().map(this::convertTransactionToDto).toList();
+        Map<String, String> upiCache = new HashMap<>();
+        return paged.getContent().stream()
+                .map(t -> convertTransactionToDto(t, upiCache))
+                .toList();
     }
 
     public TransactionDto getTransactionById(Long id, String txnRef) {
@@ -516,32 +666,47 @@ public class TransactionService {
 
         // Caller must be sender or receiver unless admin
         String role = UserContextHolder.getRole();
-        if (!"ADMIN".equals(role) && !userId.equals(transaction.getUserId()) && !userId.equals(transaction.getReceiverUserId())) {
+        if (!isAdminRole(role) && !userId.equals(transaction.getUserId()) && !userId.equals(transaction.getReceiverUserId())) {
             throw new BusinessException("FORBIDDEN", "Not authorized to view this transaction");
         }
 
-        return convertTransactionToDto(transaction);
+        return convertTransactionToDto(transaction, new HashMap<>());
     }
 
     public List<TransactionDto> getAdminAllTransactions(int page, int size, String status, String type, String from, String to) {
         validateAdmin();
-        Pageable pageable = PageRequest.of(page, Math.min(size, 50));
-        List<Transaction> list;
-        if (status != null && !status.isEmpty()) {
-            list = transactionRepository.findByStatus(status.toUpperCase());
-        } else {
-            list = transactionRepository.findAll();
-        }
-        return list.stream()
-                .skip((long) page * size)
-                .limit(size)
-                .map(this::convertTransactionToDto)
+        LocalDateTime fromBound = parseDateBound(from, false);
+        LocalDateTime toBound = parseDateBound(to, true);
+        Set<String> allowedStatuses = normalizeStatusFilter(status);
+        Set<String> allowedTypes = normalizeTypeFilter(type);
+
+        List<Transaction> all = transactionRepository.findAll();
+        Map<String, String> upiCache = new HashMap<>();
+
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+
+        return all.stream()
+                .filter(t -> allowedStatuses == null || (t.getStatus() != null && allowedStatuses.contains(t.getStatus().toUpperCase())))
+                .filter(t -> allowedTypes == null || (t.getType() != null && allowedTypes.contains(t.getType().toUpperCase())))
+                .filter(t -> fromBound == null || (t.getTimestamp() != null && !t.getTimestamp().isBefore(fromBound)))
+                .filter(t -> toBound == null || (t.getTimestamp() != null && !t.getTimestamp().isAfter(toBound)))
+                .sorted(Comparator.comparing(Transaction::getTimestamp, Comparator.nullsLast(Comparator.reverseOrder())))
+                .skip((long) safePage * safeSize)
+                .limit(safeSize)
+                .map(t -> convertTransactionToDto(t, upiCache))
                 .toList();
     }
 
     public TransactionSummaryResponse getAdminSummary(String from, String to) {
         validateAdmin();
-        List<Transaction> all = transactionRepository.findAll();
+        LocalDateTime fromBound = parseDateBound(from, false);
+        LocalDateTime toBound = parseDateBound(to, true);
+
+        List<Transaction> all = transactionRepository.findAll().stream()
+                .filter(t -> fromBound == null || (t.getTimestamp() != null && !t.getTimestamp().isBefore(fromBound)))
+                .filter(t -> toBound == null || (t.getTimestamp() != null && !t.getTimestamp().isAfter(toBound)))
+                .toList();
 
         long totalTxns = all.size();
         BigDecimal totalVolume = BigDecimal.ZERO;
@@ -552,16 +717,17 @@ public class TransactionService {
             String type = t.getType() != null ? t.getType() : "OTHER";
             countByType.put(type, countByType.getOrDefault(type, 0L) + 1);
 
-            if ("COMPLETED".equals(t.getStatus())) {
+            if ("COMPLETED".equals(t.getStatus()) || "SUCCESS".equals(t.getStatus())) {
                 totalVolume = totalVolume.add(t.getAmount());
                 volumeByType.put(type, volumeByType.getOrDefault(type, BigDecimal.ZERO).add(t.getAmount()));
             }
         }
 
+        Map<String, String> upiCache = new HashMap<>();
         List<TransactionDto> recent = all.stream()
-                .sorted(Comparator.comparing(Transaction::getTimestamp).reversed())
+                .sorted(Comparator.comparing(Transaction::getTimestamp, Comparator.nullsLast(Comparator.reverseOrder())))
                 .limit(5)
-                .map(this::convertTransactionToDto)
+                .map(t -> convertTransactionToDto(t, upiCache))
                 .toList();
 
         return TransactionSummaryResponse.builder()
@@ -583,11 +749,110 @@ public class TransactionService {
         }
     }
 
+    private void validateAndVerifyMpin(String userId, String mpin) {
+        try {
+            ApiResponse<MpinVerifyResponse> resp = authClient.verifyMpin(
+                    userId,
+                    VerifyMpinRequest.builder().mpin(mpin).build()
+            );
+            if (resp != null && !resp.isSuccess()) {
+                String code = resp.getErrorCode() != null ? resp.getErrorCode() : "INVALID_MPIN";
+                throw new BusinessException(code, resp.getMessage() != null ? resp.getMessage() : "MPIN verification failed");
+            }
+        } catch (BusinessException be) {
+            throw be;
+        } catch (FeignException ex) {
+            int status = ex.status();
+            if (status == 400 || status == 401 || status == 403 || status == 423) {
+                String msg = "Wallet MPIN verification failed";
+                String code = switch (status) {
+                    case 401 -> "INVALID_MPIN";
+                    case 403 -> "MPIN_NOT_SET";
+                    case 423 -> "MPIN_LOCKED";
+                    default -> "MPIN_REQUIRED";
+                };
+                try {
+                    var node = objectMapper.readTree(ex.contentUTF8());
+                    if (node.hasNonNull("message") && !node.get("message").asText().isBlank()) {
+                        msg = node.get("message").asText();
+                    }
+                    if (node.hasNonNull("errorCode") && !node.get("errorCode").asText().isBlank()) {
+                        code = node.get("errorCode").asText();
+                    }
+                } catch (Exception ignored) {
+                    // Use HTTP status fallback message/code
+                }
+                throw new BusinessException(code, msg, HttpStatus.valueOf(status));
+            }
+            throw new BusinessException("SERVICE_UNAVAILABLE", "Auth service unavailable during MPIN verification", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+    }
+
     private void validateAdmin() {
         String role = UserContextHolder.getRole();
-        if (role == null || (!"ADMIN".equalsIgnoreCase(role) && !"ROLE_ADMIN".equalsIgnoreCase(role) && !role.contains("ADMIN"))) {
+        if (!isAdminRole(role)) {
             throw new BusinessException("FORBIDDEN", "Admin access required");
         }
+    }
+
+    private boolean isAdminRole(String role) {
+        return role != null && ("ADMIN".equalsIgnoreCase(role) || "ROLE_ADMIN".equalsIgnoreCase(role) || role.toUpperCase().contains("ADMIN"));
+    }
+
+    private Set<String> normalizeStatusFilter(String status) {
+        if (status == null || status.isBlank() || "ALL".equalsIgnoreCase(status.trim())) {
+            return null;
+        }
+        String normalized = status.trim().toUpperCase();
+        return switch (normalized) {
+            case "SUCCESS", "COMPLETED" -> Set.of("COMPLETED", "SUCCESS");
+            default -> Set.of(normalized);
+        };
+    }
+
+    private Set<String> normalizeTypeFilter(String type) {
+        if (type == null || type.isBlank() || "ALL".equalsIgnoreCase(type.trim())) {
+            return null;
+        }
+        String normalized = type.trim().toUpperCase();
+        return switch (normalized) {
+            case "P2P_TRANSFER", "P2P", "TRANSFER" -> Set.of("P2P", "P2P_TRANSFER", "TRANSFER");
+            case "MOBILE_RECHARGE", "RECHARGE" -> Set.of("RECHARGE", "MOBILE_RECHARGE");
+            case "BILL", "BILL_PAYMENT", "UTILITY_BILL" -> Set.of("BILL", "BILL_PAYMENT", "UTILITY_BILL");
+            case "WALLET_TOPUP", "TOPUP" -> Set.of("TOPUP", "WALLET_TOPUP", "CREDIT");
+            default -> Set.of(normalized);
+        };
+    }
+
+    private LocalDateTime parseDateBound(String value, boolean endOfDay) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String trimmed = value.trim();
+        try {
+            if (trimmed.length() == 10) {
+                LocalDate date = LocalDate.parse(trimmed);
+                return endOfDay ? date.atTime(23, 59, 59, 999999999) : date.atStartOfDay();
+            }
+            return LocalDateTime.parse(trimmed);
+        } catch (Exception ex) {
+            throw new BusinessException("VALIDATION_ERROR", "Invalid date/time filter: " + value);
+        }
+    }
+
+    private String resolveUserUpi(String userId) {
+        if (userId == null || userId.isBlank()) {
+            return null;
+        }
+        try {
+            ApiResponse<UserLookupDto> resp = authClient.getCurrentUser(userId);
+            if (resp != null && resp.isSuccess() && resp.getData() != null) {
+                return resp.getData().getUpiId();
+            }
+        } catch (Exception ex) {
+            log.debug("Could not resolve UPI for userId {}: {}", userId, ex.getMessage());
+        }
+        return null;
     }
 
     private BigDecimal validateAndScaleAmount(BigDecimal amount, BigDecimal min, BigDecimal max) {
@@ -635,13 +900,13 @@ public class TransactionService {
         ZoneId zone = ZoneId.of(configuredTimezone);
         String datePart = LocalDate.now(zone).format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"));
         for (int i = 0; i < 5; i++) {
-            String randomPart = String.format("%06d", new Random().nextInt(999999) + 1);
+            String randomPart = UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
             String candidate = "TXN" + datePart + randomPart;
             if (transactionRepository.findByTxnRef(candidate).isEmpty()) {
                 return candidate;
             }
         }
-        return "TXN" + datePart + String.format("%06d", new Random().nextInt(999999) + 1);
+        return "TXN" + datePart + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
     }
 
     private String computeRequestHash(Object request) {
@@ -668,7 +933,16 @@ public class TransactionService {
         for (String pair : query.split("&")) {
             int eq = pair.indexOf('=');
             if (eq > 0) {
-                params.put(pair.substring(0, eq), pair.substring(eq + 1));
+                String rawKey = pair.substring(0, eq);
+                String rawValue = pair.substring(eq + 1);
+                try {
+                    params.put(
+                            URLDecoder.decode(rawKey, StandardCharsets.UTF_8),
+                            URLDecoder.decode(rawValue, StandardCharsets.UTF_8)
+                    );
+                } catch (IllegalArgumentException ex) {
+                    params.put(rawKey, rawValue);
+                }
             }
         }
         return params;
@@ -683,6 +957,9 @@ public class TransactionService {
                     .eventId(UUID.randomUUID())
                     .txnRef(transaction.getTxnRef())
                     .userId(transaction.getUserId())
+                    .receiverUserId(transaction.getReceiverUserId())
+                    .senderUpiId(transaction.getSenderUpiId())
+                    .receiverUpiId(transaction.getReceiverUpiId())
                     .type(transaction.getType())
                     .amount(transaction.getAmount())
                     .currency("INR")
@@ -726,11 +1003,16 @@ public class TransactionService {
                 .build();
     }
 
-    private TransactionDto convertTransactionToDto(Transaction t) {
+    private TransactionDto convertTransactionToDto(Transaction t, Map<String, String> upiCache) {
+        String senderUpi = t.getSenderUpiId();
+        if ((senderUpi == null || senderUpi.isBlank()) && t.getUserId() != null) {
+            senderUpi = upiCache.computeIfAbsent(t.getUserId(), this::resolveUserUpi);
+        }
         return TransactionDto.builder()
                 .id(t.getId())
                 .txnRef(t.getTxnRef())
                 .userId(t.getUserId())
+                .senderUpiId(senderUpi)
                 .receiverUserId(t.getReceiverUserId())
                 .receiverUpiId(t.getReceiverUpiId())
                 .amount(t.getAmount())

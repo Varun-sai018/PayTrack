@@ -17,6 +17,7 @@ public class TransactionDto {
     private Long id;
     private String txnRef;
     private String userId;
+    private String senderUpiId;
     private String receiverUserId;
     private String receiverUpiId;
     private String description;

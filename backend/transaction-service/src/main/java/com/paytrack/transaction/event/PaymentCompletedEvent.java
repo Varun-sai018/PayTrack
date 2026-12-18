@@ -18,7 +18,10 @@ public class PaymentCompletedEvent {
     private UUID eventId;
     private String txnRef;
     private String userId;
-    private String type; // P2P, QR, RECHARGE
+    private String receiverUserId;
+    private String senderUpiId;
+    private String receiverUpiId;
+    private String type; // P2P, QR, RECHARGE, BILL
     private BigDecimal amount;
     private String currency;
     private String note;

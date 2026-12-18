@@ -28,4 +28,7 @@ public class RechargeRequest {
     private BigDecimal amount;
 
     private String category; // optional
+
+    @lombok.ToString.Exclude
+    private String mpin;
 }

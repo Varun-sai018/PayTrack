@@ -72,6 +72,20 @@ public class TransactionController {
                 .body(ApiResponse.success(response, "Recharge processed successfully"));
     }
 
+    @PostMapping("/bills/pay")
+    public ResponseEntity<ApiResponse<BillPayResponse>> payBill(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "X-Idempotency-Key", required = false) String xIdempotencyKey,
+            @Valid @RequestBody BillPayRequest request) {
+
+        String key = resolveIdempotencyKey(idempotencyKey, xIdempotencyKey);
+        String userId = getAuthenticatedUserId();
+
+        BillPayResponse response = transactionService.payBill(userId, key, request);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success(response, "Utility bill paid successfully"));
+    }
+
     @GetMapping
     public ResponseEntity<ApiResponse<List<TransactionDto>>> getAllTransactions(
             @RequestParam(defaultValue = "0") int page,

@@ -36,6 +36,9 @@ public class Transaction {
     @Column(name = "receiver_user_id", nullable = true, length = 36)
     private String receiverUserId;
 
+    @Column(name = "sender_upi_id", nullable = true, length = 255)
+    private String senderUpiId;
+
     @Column(name = "receiver_upi_id", nullable = true, length = 255)
     private String receiverUpiId;
 

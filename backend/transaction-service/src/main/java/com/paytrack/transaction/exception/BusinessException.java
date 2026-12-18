@@ -32,8 +32,9 @@ public class BusinessException extends RuntimeException {
             return HttpStatus.BAD_REQUEST;
         }
         return switch (errorCode) {
-            case "UNAUTHORIZED" -> HttpStatus.UNAUTHORIZED;
-            case "FORBIDDEN", "KYC_NOT_APPROVED", "ACCOUNT_BLOCKED" -> HttpStatus.FORBIDDEN;
+            case "UNAUTHORIZED", "INVALID_MPIN" -> HttpStatus.UNAUTHORIZED;
+            case "FORBIDDEN", "KYC_NOT_APPROVED", "ACCOUNT_BLOCKED", "MPIN_NOT_SET" -> HttpStatus.FORBIDDEN;
+            case "MPIN_LOCKED" -> HttpStatus.LOCKED;
             case "NOT_FOUND" -> HttpStatus.NOT_FOUND;
             case "IDEMPOTENCY_KEY_REUSED", "DUPLICATE_RESOURCE" -> HttpStatus.CONFLICT;
             case "INSUFFICIENT_BALANCE", "LIMIT_EXCEEDED" -> HttpStatus.UNPROCESSABLE_ENTITY;

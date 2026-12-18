@@ -15,7 +15,7 @@ import java.math.BigDecimal;
 public class QrPayRequest {
 
     @NotBlank(message = "QR payload is required")
-    @Pattern(regexp = "^upi://pay?pa=[a-z0-9.]+@paytrack(&pn=[^&]*)?(&am=[^&]*)?(&cu=INR)?$", message = "Invalid QR payload format")
+    @Pattern(regexp = "^upi://pay\\?(?:.*&)?pa=[a-zA-Z0-9._-]+@paytrack(?:&.*)?$", message = "Invalid QR payload format")
     private String qrPayload;
 
     private BigDecimal amount; // if not in QR, amount must be provided
@@ -25,4 +25,7 @@ public class QrPayRequest {
     private String category; // optional
 
     private String requestHash; // idempotency key request hash
+
+    @lombok.ToString.Exclude
+    private String mpin;
 }
