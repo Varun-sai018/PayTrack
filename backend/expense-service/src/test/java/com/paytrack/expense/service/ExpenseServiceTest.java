@@ -334,4 +334,29 @@ class ExpenseServiceTest {
         assertThat(pageable.getPageSize()).isEqualTo(50);
         assertThat(pageable.getSort().getOrderFor("timestamp").getDirection()).isEqualTo(Sort.Direction.DESC);
     }
+
+    @Test
+    void createExpense_withExistingIdempotencyKey_returnsExistingWithoutSavingDuplicate() {
+        Expense existing = Expense.builder()
+                .id(55L)
+                .userId("user-100")
+                .category("FOOD")
+                .amount(new BigDecimal("99.00"))
+                .description("DoubleClick Chaos Coffee")
+                .idempotencyKey("idem-123")
+                .build();
+        when(expenseRepository.findByUserIdAndIdempotencyKey("user-100", "idem-123"))
+                .thenReturn(Optional.of(existing));
+
+        ExpenseDto req = ExpenseDto.builder()
+                .category("FOOD")
+                .amount(new BigDecimal("99.00"))
+                .description("DoubleClick Chaos Coffee")
+                .build();
+
+        ExpenseDto result = expenseService.createExpense(req, "idem-123");
+
+        assertThat(result.getId()).isEqualTo(55L);
+        verify(expenseRepository, never()).save(any(Expense.class));
+    }
 }

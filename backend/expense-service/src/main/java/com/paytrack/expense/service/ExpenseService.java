@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -102,9 +103,23 @@ public class ExpenseService {
 
     @Transactional
     public ExpenseDto createExpense(ExpenseDto expenseDto) {
+        return createExpense(expenseDto, null);
+    }
+
+    @Transactional
+    public ExpenseDto createExpense(ExpenseDto expenseDto, String idempotencyKey) {
         String userId = UserContextHolder.getUserId();
         if (userId == null) {
             throw new BusinessException("UNAUTHORIZED", "User identity missing");
+        }
+
+        String normalizedKey = (idempotencyKey != null && !idempotencyKey.isBlank()) ? idempotencyKey.trim() : null;
+        if (normalizedKey != null) {
+            Optional<Expense> existing = expenseRepository.findByUserIdAndIdempotencyKey(userId, normalizedKey);
+            if (existing.isPresent()) {
+                log.info("Returning existing expense for userId={}, idempotencyKey={}", userId, normalizedKey);
+                return convertToDto(existing.get());
+            }
         }
 
         if (expenseDto.getAmount() == null || expenseDto.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
@@ -127,6 +142,7 @@ public class ExpenseService {
                 .category(category)
                 .categorySource("MANUAL")
                 .source("MANUAL")
+                .idempotencyKey(normalizedKey)
                 .description(description)
                 .amount(amount)
                 .currency(currency)
@@ -134,7 +150,18 @@ public class ExpenseService {
                 .timestamp(LocalDateTime.now(resolveZone()))
                 .build();
 
-        Expense saved = expenseRepository.save(expense);
+        Expense saved;
+        try {
+            saved = expenseRepository.save(expense);
+        } catch (DataIntegrityViolationException ex) {
+            if (normalizedKey != null) {
+                Optional<Expense> existing = expenseRepository.findByUserIdAndIdempotencyKey(userId, normalizedKey);
+                if (existing.isPresent()) {
+                    return convertToDto(existing.get());
+                }
+            }
+            throw ex;
+        }
         if (budgetService != null) {
             budgetService.evaluateBudgetThreshold(saved.getUserId(), saved.getCategory(), saved.getTimestamp());
         }

@@ -11,7 +11,10 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
-@Table(name = "expenses")
+@Table(
+    name = "expenses",
+    uniqueConstraints = @UniqueConstraint(name = "uk_expenses_user_idempotency", columnNames = {"user_id", "idempotency_key"})
+)
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -61,6 +64,9 @@ public class Expense {
 
     @Column(name = "txn_ref", nullable = true, unique = true, length = 36)
     private String txnRef;
+
+    @Column(name = "idempotency_key", nullable = true, length = 100)
+    private String idempotencyKey;
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime timestamp;

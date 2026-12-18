@@ -19,8 +19,10 @@ public class ExpenseController {
     private final ExpenseService expenseService;
 
     @PostMapping
-    public ResponseEntity<ApiResponse<ExpenseDto>> createExpense(@Valid @RequestBody ExpenseDto expenseDto) {
-        ExpenseDto expense = expenseService.createExpense(expenseDto);
+    public ResponseEntity<ApiResponse<ExpenseDto>> createExpense(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @RequestBody ExpenseDto expenseDto) {
+        ExpenseDto expense = expenseService.createExpense(expenseDto, idempotencyKey);
         return ResponseEntity.ok(ApiResponse.success(expense, "Expense created successfully"));
     }
 

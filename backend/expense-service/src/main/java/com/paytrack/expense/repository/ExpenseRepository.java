@@ -18,6 +18,8 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
 
     Optional<Expense> findByTxnRef(String txnRef);
 
+    Optional<Expense> findByUserIdAndIdempotencyKey(String userId, String idempotencyKey);
+
     Optional<Expense> findByIdAndUserId(Long id, String userId);
 
     List<Expense> findByUserId(String userId);
