@@ -11,7 +11,10 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+import reactor.netty.channel.AbortedException;
 
+import java.io.IOException;
+import java.nio.channels.ClosedChannelException;
 import java.time.LocalDateTime;
 
 @Component
@@ -24,6 +27,16 @@ public class GatewayExceptionHandler implements ErrorWebExceptionHandler {
 
     @Override
     public Mono<Void> handle(ServerWebExchange exchange, Throwable ex) {
+        if (exchange.getResponse().isCommitted()) {
+            log.debug("Response already committed for {} ({}): {}",
+                    exchange.getRequest().getPath().value(), ex.getClass().getSimpleName(), ex.getMessage());
+            return Mono.empty();
+        }
+        if (isClientDisconnect(ex)) {
+            log.debug("Client disconnected cleanly on {}: {}", exchange.getRequest().getPath().value(), ex.getMessage());
+            return exchange.getResponse().setComplete();
+        }
+
         log.error("Exception in Gateway: {} - {}", ex.getClass().getName(), ex.getMessage(), ex);
 
         HttpStatus status = HttpStatus.INTERNAL_SERVER_ERROR;
@@ -55,5 +68,23 @@ public class GatewayExceptionHandler implements ErrorWebExceptionHandler {
         } catch (Exception e) {
             return Mono.error(e);
         }
+    }
+
+    private boolean isClientDisconnect(Throwable ex) {
+        Throwable cursor = ex;
+        while (cursor != null) {
+            if (cursor instanceof AbortedException || cursor instanceof ClosedChannelException) {
+                return true;
+            }
+            if (cursor instanceof IOException io && io.getMessage() != null) {
+                String lower = io.getMessage().toLowerCase();
+                if (lower.contains("connection reset") || lower.contains("broken pipe")
+                        || lower.contains("prematurely closed")) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 }
