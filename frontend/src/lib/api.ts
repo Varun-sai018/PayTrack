@@ -251,6 +251,13 @@ export interface NotificationPreferences {
 const TOKEN_KEY = "paytrack_token";
 const REFRESH_TOKEN_KEY = "paytrack_refresh_token";
 const USER_KEY = "paytrack_user";
+const API_BASE_URL = (import.meta.env["VITE_API_BASE_URL"] || "").trim().replace(/\/+$/, "");
+
+export function buildApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
+}
 
 export class UnauthorizedError extends Error {
   constructor(message = "Session expired. Please sign in again.") {
@@ -336,7 +343,7 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const url = path.startsWith("http") ? path : path.startsWith("/") ? path : `/${path}`;
+  const url = buildApiUrl(path);
   const res = await fetch(url, { ...options, headers });
 
   if (res.status === 204) {
@@ -416,7 +423,7 @@ export const api = {
         if (token) {
           headers["Authorization"] = `Bearer ${token}`;
         }
-        await fetch("/api/auth/logout", {
+        await fetch(buildApiUrl("/api/auth/logout"), {
           method: "POST",
           headers,
           body: JSON.stringify({ refreshToken }),
@@ -498,7 +505,7 @@ export const api = {
         const tokenKyc = getTokenKycClaim(currentToken);
         if (refreshToken && data.kycStatus && tokenKyc && tokenKyc !== data.kycStatus) {
           try {
-            const refreshRes = await fetch("/api/auth/refresh", {
+            const refreshRes = await fetch(buildApiUrl("/api/auth/refresh"), {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ refreshToken }),
