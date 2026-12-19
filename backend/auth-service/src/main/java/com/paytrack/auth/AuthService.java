@@ -30,6 +30,8 @@ import com.paytrack.auth.repository.UserRepository;
 import com.paytrack.auth.util.JwtUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,6 +39,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.web.util.HtmlUtils;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -76,6 +81,15 @@ public class AuthService {
 
     @Autowired(required = false)
     private StringRedisTemplate stringRedisTemplate;
+
+    @Autowired(required = false)
+    private JavaMailSender mailSender;
+
+    @Value("${spring.mail.username:}")
+    private String mailFrom = "";
+
+    @Value("${paytrack.frontend.url:http://localhost:3000}")
+    private String frontendUrl = "http://localhost:3000";
 
     @Value("${paytrack.mpin.max-attempts:5}")
     private int maxMpinAttempts = 5;
@@ -453,9 +467,66 @@ public class AuthService {
                     "userId", user.getUserId(),
                     "email", user.getEmail()
             ));
-            log.info("Password reset requested for {}. Dev reset link: http://localhost:3000/reset-password?token={}",
-                    user.getEmail(), rawToken);
+            String baseUrl = (frontendUrl != null && !frontendUrl.isBlank() ? frontendUrl.trim() : "http://localhost:3000")
+                    .replaceAll("/+$", "");
+            String resetLink = baseUrl + "/reset-password?token=" + rawToken;
+            sendPasswordResetEmail(user, resetLink);
         });
+    }
+
+    private void sendPasswordResetEmail(User user, String resetLink) {
+        if (mailSender == null || mailFrom == null || mailFrom.isBlank()) {
+            log.info("Password reset requested for {}. Dev reset link: {}", user.getEmail(), resetLink);
+            return;
+        }
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
+            try {
+                helper.setFrom(new InternetAddress(mailFrom.trim(), "PayTrack"));
+            } catch (Exception ignored) {
+                helper.setFrom(mailFrom.trim());
+            }
+            helper.setTo(user.getEmail());
+            helper.setSubject("Reset your PayTrack password");
+
+            String firstName = (user.getFullName() != null && !user.getFullName().isBlank())
+                    ? user.getFullName().trim().split("\\s+")[0]
+                    : "there";
+            String safeName = HtmlUtils.htmlEscape(firstName);
+            String safeLink = HtmlUtils.htmlEscape(resetLink);
+
+            String plainText = "Hi " + firstName + ",\n\n"
+                    + "We received a request to reset your PayTrack account password.\n"
+                    + "Open this link within 15 minutes to choose a new password:\n\n"
+                    + resetLink + "\n\n"
+                    + "If you didn't request this, you can safely ignore this email.\n"
+                    + "— PayTrack";
+
+            String htmlBody = """
+                    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:28px 24px;background:#faf9f6;color:#1b1d22;">
+                      <div style="background:#ffffff;border:1px solid #e5e4df;border-radius:14px;padding:28px;">
+                        <p style="margin:0 0 12px;font-size:13px;font-weight:700;letter-spacing:.04em;color:#1b1d22;">PAYTRACK</p>
+                        <h2 style="margin:0 0 12px;font-size:20px;color:#1b1d22;">Reset your password</h2>
+                        <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#4a4e58;">
+                          Hi %s, we received a request to reset the password for your PayTrack account. Click the button below within <strong>15 minutes</strong> to choose a new password.
+                        </p>
+                        <p style="margin:0 0 22px;">
+                          <a href="%s" style="display:inline-block;padding:12px 22px;background:#1b1d22;color:#ffffff;text-decoration:none;border-radius:9px;font-size:14px;font-weight:600;">Reset Password</a>
+                        </p>
+                        <p style="margin:0 0 8px;font-size:12px;color:#6b707c;">Or paste this link into your browser:</p>
+                        <p style="margin:0 0 18px;font-size:12px;word-break:break-all;color:#1b1d22;">%s</p>
+                        <p style="margin:0;font-size:12px;color:#6b707c;">If you didn't request this password reset, you can safely ignore this email.</p>
+                      </div>
+                    </div>
+                    """.formatted(safeName, safeLink, safeLink);
+
+            helper.setText(plainText, htmlBody);
+            mailSender.send(message);
+            log.info("Password reset email sent to {}", user.getEmail());
+        } catch (Exception ex) {
+            log.error("Failed to send password reset email to {}: {}", user.getEmail(), ex.getMessage());
+        }
     }
 
     @Transactional

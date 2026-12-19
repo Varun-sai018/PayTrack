@@ -219,6 +219,11 @@ services:
       INTERNAL_API_KEY: paytrack-internal-api-key-2026
       JWT_SECRET: a2V5LWlzLWEtc2VjcmV0LWZvci1obGQtand0LXNpZ25pbmctdHdvLWh1bmRyZWQtYml0cy1sb25nLXNlY3JldA==
       PAYTRACK_ADMIN_PASSWORD: ${PAYTRACK_ADMIN_PASSWORD:-PayTrackAdmin@2026}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.gmail.com}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
+      PAYTRACK_FRONTEND_URL: ${PAYTRACK_FRONTEND_URL:-http://localhost:3000}
     networks:
       - paytrack-network
     healthcheck:

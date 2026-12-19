@@ -22,6 +22,8 @@ import com.paytrack.auth.repository.PasswordResetTokenRepository;
 import com.paytrack.auth.repository.RefreshTokenRepository;
 import com.paytrack.auth.repository.UserRepository;
 import com.paytrack.auth.util.JwtUtil;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -31,6 +33,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.mail.javamail.JavaMailSender;
+
+import java.util.Properties;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -392,6 +397,32 @@ class AuthServiceTest {
         assertThat(saved.isUsed()).isTrue();
         assertThat(user.getPassword()).isEqualTo("encodedReset");
         verify(refreshTokenRepository).revokeAllByUserId("u-1");
+    }
+
+    @Test
+    void forgotPassword_shouldSendEmailWithConfiguredFrontendUrlWhenMailConfigured() throws Exception {
+        JavaMailSender mailSender = mock(JavaMailSender.class);
+        MimeMessage mimeMessage = new MimeMessage(Session.getInstance(new Properties()));
+        when(mailSender.createMimeMessage()).thenReturn(mimeMessage);
+
+        ReflectionTestUtils.setField(authService, "mailSender", mailSender);
+        ReflectionTestUtils.setField(authService, "mailFrom", "sender@example.com");
+        ReflectionTestUtils.setField(authService, "frontendUrl", "https://pay-track-sandy.vercel.app/");
+
+        User user = User.builder()
+                .userId("u-1")
+                .fullName("Varun Sai")
+                .email("user@example.com")
+                .accountStatus(User.AccountStatus.ACTIVE)
+                .active(true)
+                .build();
+        when(userRepository.findByEmail("user@example.com")).thenReturn(Optional.of(user));
+
+        authService.forgotPassword(ForgotPasswordRequest.builder().email("user@example.com").build());
+
+        verify(mailSender).send(mimeMessage);
+        assertThat(mimeMessage.getSubject()).isEqualTo("Reset your PayTrack password");
+        assertThat(mimeMessage.getAllRecipients()[0].toString()).contains("user@example.com");
     }
 
     @Test

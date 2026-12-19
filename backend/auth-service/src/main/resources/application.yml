@@ -37,6 +37,22 @@ spring:
     username: guest
     password: guest
 
+  mail:
+    host: ${SPRING_MAIL_HOST:smtp.gmail.com}
+    port: ${SPRING_MAIL_PORT:587}
+    username: ${SPRING_MAIL_USERNAME:}
+    password: ${SPRING_MAIL_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+            required: true
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
+
 eureka:
   instance:
     hostname: eureka-service
@@ -62,6 +78,8 @@ otp:
   expiration-minutes: 5
 
 paytrack:
+  frontend:
+    url: ${PAYTRACK_FRONTEND_URL:http://localhost:3000}
   admin:
     email: ${ADMIN_EMAIL:admin@paytrack.com}
     password: ${PAYTRACK_ADMIN_PASSWORD:${ADMIN_PASSWORD:PayTrackAdmin@2026}}
