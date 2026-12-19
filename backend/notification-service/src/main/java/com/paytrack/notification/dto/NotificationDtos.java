@@ -44,6 +44,8 @@ public final class NotificationDtos {
     public static class PreferencesDto {
         private boolean transactionAlerts;
         private boolean budgetAlerts;
+        @Builder.Default
+        private Boolean budgetEmailAlerts = true;
         private boolean splitAlerts;
         private boolean securityAlerts;
 

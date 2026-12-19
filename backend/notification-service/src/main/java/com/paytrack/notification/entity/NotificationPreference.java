@@ -20,6 +20,9 @@ public class NotificationPreference {
     @Column(name = "user_id", length = 36)
     private String userId;
 
+    @Column(name = "email", length = 255)
+    private String email;
+
     @Column(name = "transaction_alerts", nullable = false)
     @Builder.Default
     private boolean transactionAlerts = true;
@@ -27,6 +30,10 @@ public class NotificationPreference {
     @Column(name = "budget_alerts", nullable = false)
     @Builder.Default
     private boolean budgetAlerts = true;
+
+    @Column(name = "budget_email_alerts")
+    @Builder.Default
+    private Boolean budgetEmailAlerts = true;
 
     @Column(name = "split_alerts", nullable = false)
     @Builder.Default
@@ -48,5 +55,6 @@ public class NotificationPreference {
     protected void onTouch() {
         updatedAt = LocalDateTime.now();
         if (currency == null || currency.isBlank()) currency = "INR";
+        if (budgetEmailAlerts == null) budgetEmailAlerts = true;
     }
 }

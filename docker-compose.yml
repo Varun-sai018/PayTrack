@@ -332,6 +332,11 @@ services:
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-service:8761/eureka/
       GATEWAY_SECRET: paytrack-internal-gateway-secret-2026
       INTERNAL_API_KEY: paytrack-internal-api-key-2026
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.gmail.com}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
+      PAYTRACK_FRONTEND_URL: ${PAYTRACK_FRONTEND_URL:-http://localhost:3000}
     networks:
       - paytrack-network
     healthcheck:

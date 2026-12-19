@@ -26,11 +26,12 @@ import { api, type NotificationPreferences } from "@/lib/api";
 import { friendlyError, isValidIndianMobile, validateMpin, validatePassword } from "@/lib/paytrack";
 import { notificationPreferencesQuery, profileQuery } from "@/lib/queries";
 
-type NotificationKey = "transactionAlerts" | "budgetAlerts" | "splitAlerts" | "securityAlerts";
+type NotificationKey = "transactionAlerts" | "budgetAlerts" | "budgetEmailAlerts" | "splitAlerts" | "securityAlerts";
 
 const DEFAULT_PREFERENCES: NotificationPreferences = {
   transactionAlerts: true,
   budgetAlerts: true,
+  budgetEmailAlerts: true,
   splitAlerts: true,
   securityAlerts: true,
   currency: "INR",
@@ -38,7 +39,8 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
 
 const NOTIFICATION_ITEMS: { key: NotificationKey; title: string; desc: string }[] = [
   { key: "transactionAlerts", title: "Transaction Alerts", desc: "Transfers, QR payments, recharges and bills" },
-  { key: "budgetAlerts", title: "Budget Alerts", desc: "Warnings at 80% and 100% of monthly category limits" },
+  { key: "budgetAlerts", title: "Budget Alerts", desc: "In-app reminders at your category threshold (default 85%) and 100%" },
+  { key: "budgetEmailAlerts", title: "Budget Email Reminders", desc: "Email reminder when spending hits your category threshold (default 85%) or 100%" },
   { key: "splitAlerts", title: "Split Bill Alerts", desc: "New shared bills and split settlements" },
   { key: "securityAlerts", title: "Security & KYC Alerts", desc: "KYC updates, password resets and Wallet MPIN changes" },
 ];
@@ -395,7 +397,7 @@ function SettingsPage() {
                       <p className="text-sm text-muted-foreground">{n.desc}</p>
                     </div>
                     <Switch
-                      checked={prefs[n.key]}
+                      checked={Boolean(prefs[n.key] ?? true)}
                       onCheckedChange={(checked) =>
                         updatePrefs((prev) => ({
                           ...prev,

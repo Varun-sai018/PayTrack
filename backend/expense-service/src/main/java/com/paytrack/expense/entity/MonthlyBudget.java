@@ -37,6 +37,10 @@ public class MonthlyBudget {
     @Column(name = "limit_amount", nullable = false, precision = 15, scale = 2)
     private BigDecimal limitAmount;
 
+    @Column(name = "alert_threshold_percent")
+    @Builder.Default
+    private Integer alertThresholdPercent = 85;
+
     @Column(name = "last_alert_level", length = 20)
     @Builder.Default
     private String lastAlertLevel = "OK"; // OK, WARNING, EXCEEDED
@@ -53,6 +57,9 @@ public class MonthlyBudget {
         if (createdAt == null) createdAt = LocalDateTime.now();
         if (updatedAt == null) updatedAt = LocalDateTime.now();
         if (lastAlertLevel == null) lastAlertLevel = "OK";
+        if (alertThresholdPercent == null || alertThresholdPercent < 1 || alertThresholdPercent > 99) {
+            alertThresholdPercent = 85;
+        }
     }
 
     @PreUpdate

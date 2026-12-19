@@ -22,6 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -60,7 +61,9 @@ class ExpenseBudgetServiceTest {
     }
 
     @Test
-    void evaluateBudgetThreshold_shouldEmitWarningAndExceededAlerts() {
+    @SuppressWarnings("unchecked")
+    void evaluateBudgetThreshold_shouldEmitWarningAtDefault85PercentAndRespectCustomThreshold() {
+        UserContextHolder.setEmail("varun@example.com");
         MonthlyBudget budget = MonthlyBudget.builder()
                 .id("b-1").userId("user-100").category("FOOD").budgetMonth("2026-12")
                 .limitAmount(new BigDecimal("1000.00")).lastAlertLevel("OK").build();
@@ -68,12 +71,41 @@ class ExpenseBudgetServiceTest {
         when(budgetRepository.findByUserIdAndCategoryAndBudgetMonth("user-100", "FOOD", "2026-12"))
                 .thenReturn(Optional.of(budget));
         when(expenseRepository.sumAmountGroupByCategory(eq("user-100"), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{"FOOD", new BigDecimal("840.00")}))
                 .thenReturn(List.<Object[]>of(new Object[]{"FOOD", new BigDecimal("850.00")}));
         when(budgetRepository.save(any(MonthlyBudget.class))).thenAnswer(inv -> inv.getArgument(0));
 
+        // 84% should remain OK under the 85% default threshold
         budgetService.evaluateBudgetThreshold("user-100", "FOOD", LocalDateTime.of(2026, 12, 18, 12, 0));
+        assertThat(budget.getLastAlertLevel()).isEqualTo("OK");
+        verify(rabbitTemplate, never()).convertAndSend(eq(RabbitMQConfig.PAYMENT_EXCHANGE), eq("budget.alert"), any(Object.class));
 
+        // Crossing 85% emits WARNING with thresholdPercent=85 and userEmail
+        budgetService.evaluateBudgetThreshold("user-100", "FOOD", LocalDateTime.of(2026, 12, 18, 12, 5));
         assertThat(budget.getLastAlertLevel()).isEqualTo("WARNING");
+        var payloadCaptor = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(rabbitTemplate).convertAndSend(eq(RabbitMQConfig.PAYMENT_EXCHANGE), eq("budget.alert"), payloadCaptor.capture());
+        assertThat(payloadCaptor.getValue().get("thresholdPercent")).isEqualTo(85);
+        assertThat(payloadCaptor.getValue().get("userEmail")).isEqualTo("varun@example.com");
+    }
+
+    @Test
+    void upsertBudget_shouldAllowCustomThresholdAndFallbackToDefault85() {
+        when(budgetRepository.findByUserIdAndCategoryAndBudgetMonth("user-100", "TRANSPORT", "2026-12"))
+                .thenReturn(Optional.empty());
+        when(expenseRepository.sumAmountGroupByCategory(eq("user-100"), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{"TRANSPORT", new BigDecimal("720.00")}));
+        when(budgetRepository.save(any(MonthlyBudget.class))).thenAnswer(inv -> {
+            MonthlyBudget b = inv.getArgument(0);
+            b.setId("b-transport");
+            return b;
+        });
+
+        BudgetStatusDto status = budgetService.upsertBudget(UpsertBudgetRequest.builder()
+                .category("TRANSPORT").month("2026-12").limitAmount(new BigDecimal("1000.00")).alertThresholdPercent(70).build());
+
+        assertThat(status.getAlertThresholdPercent()).isEqualTo(70);
+        assertThat(status.getAlertLevel()).isEqualTo("WARNING");
         verify(rabbitTemplate).convertAndSend(eq(RabbitMQConfig.PAYMENT_EXCHANGE), eq("budget.alert"), any(Object.class));
     }
 

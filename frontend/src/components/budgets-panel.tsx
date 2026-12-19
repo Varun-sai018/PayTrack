@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Field, FormMessage, NativeSelect } from "@/components/field";
@@ -23,16 +23,24 @@ export function BudgetsPanel({
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<Category>("FOOD");
   const [limitAmount, setLimitAmount] = useState("");
+  const [thresholdPercent, setThresholdPercent] = useState("85");
   const [error, setError] = useState("");
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["expenses"] });
 
   const save = useMutation({
-    mutationFn: (limit: number) => api.upsertBudget({ category, limitAmount: limit, month }),
+    mutationFn: (payload: { limit: number; threshold: number }) =>
+      api.upsertBudget({
+        category,
+        limitAmount: payload.limit,
+        alertThresholdPercent: payload.threshold,
+        month,
+      }),
     onSuccess: async () => {
       toast.success("Monthly budget saved");
       setOpen(false);
       setLimitAmount("");
+      setThresholdPercent("85");
       setError("");
       await refresh();
     },
@@ -55,7 +63,11 @@ export function BudgetsPanel({
     if (!val || Number.isNaN(val) || val < 1) {
       return setError("Budget limit must be at least ₹1.00");
     }
-    save.mutate(val);
+    const threshold = parseInt(thresholdPercent, 10);
+    if (Number.isNaN(threshold) || threshold < 1 || threshold > 99) {
+      return setError("Reminder threshold must be between 1% and 99%");
+    }
+    save.mutate({ limit: val, threshold });
   };
 
   return (
@@ -64,7 +76,7 @@ export function BudgetsPanel({
         <div>
           <CardTitle>Monthly Category Budgets</CardTitle>
           <p className="mt-1 text-xs text-muted-foreground">
-            Track monthly caps for {formatMonthLabel(month, true)}; alerts trigger at 80% and 100%.
+            Track monthly caps for {formatMonthLabel(month, true)}; alerts and emails trigger at your threshold (default 85%) and 100%.
           </p>
         </div>
         <Button
@@ -73,6 +85,7 @@ export function BudgetsPanel({
           onClick={() => {
             setError("");
             setLimitAmount("");
+            setThresholdPercent("85");
             setOpen(true);
           }}
         >
@@ -87,8 +100,9 @@ export function BudgetsPanel({
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {budgets.map((b) => {
+            const threshold = b.alertThresholdPercent || 85;
             const exceeded = b.alertLevel === "EXCEEDED" || b.percentUsed >= 100;
-            const warning = !exceeded && (b.alertLevel === "WARNING" || b.percentUsed >= 80);
+            const warning = !exceeded && (b.alertLevel === "WARNING" || b.percentUsed >= threshold);
             const barWidth = Math.min(100, Math.max(2, b.percentUsed));
             return (
               <div key={b.id} className="space-y-2.5 rounded-2xl border border-border p-4">
@@ -101,20 +115,36 @@ export function BudgetsPanel({
                       </Badge>
                     ) : warning ? (
                       <Badge variant="warning" className="gap-1">
-                        <AlertTriangle className="h-3 w-3" aria-hidden="true" /> 80%+ Warning
+                        <AlertTriangle className="h-3 w-3" aria-hidden="true" /> {threshold}%+ Warning
                       </Badge>
                     ) : (
-                      <Badge variant="success">On track</Badge>
+                      <Badge variant="success">On track · {threshold}% alert</Badge>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${categoryLabel(b.category)} budget`}
-                    onClick={() => remove.mutate(b.id)}
-                    className="rounded-full p-1.5 text-subtle-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Edit ${categoryLabel(b.category)} budget`}
+                      onClick={() => {
+                        setError("");
+                        setCategory(b.category as Category);
+                        setLimitAmount(String(b.limitAmount));
+                        setThresholdPercent(String(threshold));
+                        setOpen(true);
+                      }}
+                      className="rounded-full p-1.5 text-subtle-foreground transition-colors hover:bg-surface hover:text-foreground"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${categoryLabel(b.category)} budget`}
+                      onClick={() => remove.mutate(b.id)}
+                      className="rounded-full p-1.5 text-subtle-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface">
@@ -162,6 +192,18 @@ export function BudgetsPanel({
               value={limitAmount}
               onChange={(e) => setLimitAmount(e.target.value)}
               placeholder="5000.00"
+              required
+            />
+            <Field
+              label="Reminder Threshold (%)"
+              type="number"
+              step="1"
+              min="1"
+              max="99"
+              value={thresholdPercent}
+              onChange={(e) => setThresholdPercent(e.target.value)}
+              placeholder="85"
+              hint="In-app & email reminder triggers here (default 85%)"
               required
             />
             {error && <FormMessage tone="error">{error}</FormMessage>}

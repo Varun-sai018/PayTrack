@@ -22,6 +22,7 @@ public class UserContextFilter extends OncePerRequestFilter {
 
     private static final String USER_ID_HEADER = "X-User-Id";
     private static final String USER_ROLE_HEADER = "X-User-Role";
+    private static final String USER_EMAIL_HEADER = "X-User-Email";
     private static final String GATEWAY_SECRET_HEADER = "X-Gateway-Secret";
 
     @Value("${gateway.secret:paytrack-internal-gateway-secret-2026}")
@@ -51,11 +52,15 @@ public class UserContextFilter extends OncePerRequestFilter {
 
         String userId = request.getHeader(USER_ID_HEADER);
         String role = request.getHeader(USER_ROLE_HEADER);
+        String email = request.getHeader(USER_EMAIL_HEADER);
         if (userId != null && !userId.isBlank()) {
             UserContextHolder.setUserId(userId);
         }
         if (role != null && !role.isBlank()) {
             UserContextHolder.setRole(role);
+        }
+        if (email != null && !email.isBlank()) {
+            UserContextHolder.setEmail(email.trim());
         }
 
         try {

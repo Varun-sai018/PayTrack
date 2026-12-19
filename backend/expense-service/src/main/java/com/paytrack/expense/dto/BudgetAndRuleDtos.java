@@ -1,6 +1,8 @@
 package com.paytrack.expense.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
@@ -28,6 +30,10 @@ public final class BudgetAndRuleDtos {
         @NotNull(message = "Budget limit amount is required")
         @DecimalMin(value = "1.00", message = "Budget limit must be at least 1.00")
         private BigDecimal limitAmount;
+
+        @Min(value = 1, message = "Alert threshold must be between 1 and 99")
+        @Max(value = 99, message = "Alert threshold must be between 1 and 99")
+        private Integer alertThresholdPercent;
     }
 
     @Data
@@ -42,6 +48,7 @@ public final class BudgetAndRuleDtos {
         private BigDecimal spentAmount;
         private BigDecimal remainingAmount;
         private double percentUsed;
+        private int alertThresholdPercent;
         private String alertLevel; // OK, WARNING, EXCEEDED
     }
 

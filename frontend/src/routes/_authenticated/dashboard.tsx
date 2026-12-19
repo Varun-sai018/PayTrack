@@ -122,8 +122,9 @@ function Dashboard() {
                 <Link to="/expenses" className="font-medium hover:text-foreground">Manage</Link>
               </div>
               {budgets.slice(0, 3).map((b) => {
+                const threshold = b.alertThresholdPercent || 85;
                 const exceeded = b.alertLevel === "EXCEEDED" || b.percentUsed >= 100;
-                const warning = !exceeded && (b.alertLevel === "WARNING" || b.percentUsed >= 80);
+                const warning = !exceeded && (b.alertLevel === "WARNING" || b.percentUsed >= threshold);
                 return (
                   <div key={b.id} className="space-y-1 text-xs">
                     <div className="flex items-center justify-between">
@@ -131,7 +132,7 @@ function Dashboard() {
                         {categoryLabel(b.category)}
                         {(exceeded || warning) && (
                           <span className={cn("ml-1.5 font-semibold", exceeded ? "text-destructive" : "text-warning")}>
-                            ({exceeded ? "Exceeded" : "80%+ Alert"})
+                            ({exceeded ? "Exceeded" : `${threshold}%+ Alert`})
                           </span>
                         )}
                       </span>

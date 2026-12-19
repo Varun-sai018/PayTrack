@@ -30,6 +30,8 @@ import java.util.*;
 @Slf4j
 public class ExpenseBudgetService {
 
+    public static final int DEFAULT_ALERT_THRESHOLD_PERCENT = 85;
+
     private final MonthlyBudgetRepository budgetRepository;
     private final ExpenseRepository expenseRepository;
     private final CategoryRuleRepository categoryRuleRepository;
@@ -88,13 +90,16 @@ public class ExpenseBudgetService {
                         .userId(userId)
                         .category(category)
                         .budgetMonth(monthStr)
+                        .alertThresholdPercent(DEFAULT_ALERT_THRESHOLD_PERCENT)
                         .lastAlertLevel("OK")
                         .build());
 
+        int threshold = resolveRequestedThreshold(request.getAlertThresholdPercent(), budget.getAlertThresholdPercent());
         budget.setLimitAmount(limit);
+        budget.setAlertThresholdPercent(threshold);
         BigDecimal spent = computeCategorySpent(userId, category, ym);
         double pct = computePercent(spent, limit);
-        String newLevel = computeAlertLevel(pct);
+        String newLevel = computeAlertLevel(pct, threshold);
         String previousLevel = budget.getLastAlertLevel();
         budget.setLastAlertLevel(newLevel);
         MonthlyBudget saved = budgetRepository.save(budget);
@@ -127,7 +132,8 @@ public class ExpenseBudgetService {
                 .map(b -> {
                     BigDecimal spent = spentMap.getOrDefault(b.getCategory(), BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
                     double pct = computePercent(spent, b.getLimitAmount());
-                    return toBudgetDto(b, spent, pct, computeAlertLevel(pct));
+                    int threshold = resolveThreshold(b);
+                    return toBudgetDto(b, spent, pct, computeAlertLevel(pct, threshold));
                 })
                 .toList();
     }
@@ -150,7 +156,8 @@ public class ExpenseBudgetService {
         MonthlyBudget budget = opt.get();
         BigDecimal spent = computeCategorySpent(userId, category, ym);
         double pct = computePercent(spent, budget.getLimitAmount());
-        String newLevel = computeAlertLevel(pct);
+        int threshold = resolveThreshold(budget);
+        String newLevel = computeAlertLevel(pct, threshold);
         String oldLevel = budget.getLastAlertLevel();
 
         if (!Objects.equals(oldLevel, newLevel)) {
@@ -231,9 +238,26 @@ public class ExpenseBudgetService {
                 .doubleValue();
     }
 
-    private String computeAlertLevel(double percentUsed) {
+    private int resolveRequestedThreshold(Integer requested, Integer existing) {
+        if (requested != null) {
+            if (requested < 1 || requested > 99) {
+                throw new BusinessException("VALIDATION_ERROR", "Alert threshold must be between 1 and 99");
+            }
+            return requested;
+        }
+        return (existing != null && existing >= 1 && existing <= 99) ? existing : DEFAULT_ALERT_THRESHOLD_PERCENT;
+    }
+
+    private int resolveThreshold(MonthlyBudget budget) {
+        Integer configured = budget.getAlertThresholdPercent();
+        return (configured != null && configured >= 1 && configured <= 99)
+                ? configured
+                : DEFAULT_ALERT_THRESHOLD_PERCENT;
+    }
+
+    private String computeAlertLevel(double percentUsed, int warningThresholdPercent) {
         if (percentUsed >= 100.0) return "EXCEEDED";
-        if (percentUsed >= 80.0) return "WARNING";
+        if (percentUsed >= warningThresholdPercent) return "WARNING";
         return "OK";
     }
 
@@ -249,11 +273,16 @@ public class ExpenseBudgetService {
             Map<String, Object> payload = new HashMap<>();
             payload.put("budgetId", budget.getId());
             payload.put("userId", budget.getUserId());
+            String userEmail = UserContextHolder.getEmail();
+            if (userEmail != null && !userEmail.isBlank()) {
+                payload.put("userEmail", userEmail.trim());
+            }
             payload.put("category", budget.getCategory());
             payload.put("month", budget.getBudgetMonth());
             payload.put("limitAmount", budget.getLimitAmount());
             payload.put("spentAmount", spent);
             payload.put("percentUsed", pct);
+            payload.put("thresholdPercent", resolveThreshold(budget));
             payload.put("alertLevel", level);
             rabbitTemplate.convertAndSend(RabbitMQConfig.PAYMENT_EXCHANGE, "budget.alert", payload);
         } catch (Exception ex) {
@@ -271,6 +300,7 @@ public class ExpenseBudgetService {
                 .spentAmount(spent)
                 .remainingAmount(remaining)
                 .percentUsed(pct)
+                .alertThresholdPercent(resolveThreshold(budget))
                 .alertLevel(level)
                 .build();
     }

@@ -207,6 +207,7 @@ export interface MonthlyBudgetItem {
   spentAmount: number;
   remainingAmount: number;
   percentUsed: number;
+  alertThresholdPercent: number;
   alertLevel: "OK" | "WARNING" | "EXCEEDED" | string;
 }
 
@@ -243,6 +244,7 @@ export interface NotificationFeed {
 export interface NotificationPreferences {
   transactionAlerts: boolean;
   budgetAlerts: boolean;
+  budgetEmailAlerts?: boolean;
   splitAlerts: boolean;
   securityAlerts: boolean;
   currency: "INR" | "USD" | "EUR" | "GBP" | "JPY" | string;
@@ -900,12 +902,18 @@ export const api = {
           spentAmount: Number(b.spentAmount ?? 0),
           remainingAmount: Number(b.remainingAmount ?? 0),
           percentUsed: Number(b.percentUsed ?? 0),
+          alertThresholdPercent: Number(b.alertThresholdPercent ?? 85),
           alertLevel: b.alertLevel || "OK",
         }))
       : [];
   },
 
-  async upsertBudget(input: { category: string; limitAmount: number; month?: string }): Promise<MonthlyBudgetItem> {
+  async upsertBudget(input: {
+    category: string;
+    limitAmount: number;
+    alertThresholdPercent?: number;
+    month?: string;
+  }): Promise<MonthlyBudgetItem> {
     return apiFetch<MonthlyBudgetItem>("/api/expenses/budgets", {
       method: "PUT",
       body: JSON.stringify(input),
@@ -975,6 +983,7 @@ export const api = {
     return {
       transactionAlerts: data?.transactionAlerts ?? true,
       budgetAlerts: data?.budgetAlerts ?? true,
+      budgetEmailAlerts: data?.budgetEmailAlerts ?? true,
       splitAlerts: data?.splitAlerts ?? true,
       securityAlerts: data?.securityAlerts ?? true,
       currency: data?.currency || "INR",

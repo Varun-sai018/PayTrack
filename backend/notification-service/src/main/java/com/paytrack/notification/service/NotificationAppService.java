@@ -7,18 +7,27 @@ import com.paytrack.notification.entity.NotificationPreference;
 import com.paytrack.notification.exception.GlobalExceptionHandler.BusinessException;
 import com.paytrack.notification.repository.NotificationPreferenceRepository;
 import com.paytrack.notification.repository.NotificationRepository;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.util.HtmlUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -28,9 +37,19 @@ public class NotificationAppService {
     private final NotificationRepository notificationRepository;
     private final NotificationPreferenceRepository preferenceRepository;
 
-    @Transactional(readOnly = true)
+    @Autowired(required = false)
+    private JavaMailSender mailSender;
+
+    @Value("${spring.mail.username:}")
+    private String mailFrom = "";
+
+    @Value("${paytrack.frontend.url:http://localhost:3000}")
+    private String frontendUrl = "http://localhost:3000";
+
+    @Transactional
     public NotificationFeedResponse getMyNotifications(int limit) {
         String userId = requireUserId();
+        syncUserEmailFromContext(userId);
         int safeLimit = Math.min(Math.max(limit, 1), 50);
         long unread = notificationRepository.countByUserIdAndReadFalse(userId);
         List<NotificationDto> items = notificationRepository
@@ -67,6 +86,11 @@ public class NotificationAppService {
         String userId = requireUserId();
         NotificationPreference pref = preferenceRepository.findById(userId)
                 .orElseGet(() -> preferenceRepository.save(NotificationPreference.builder().userId(userId).build()));
+        String contextEmail = str(UserContextHolder.getEmail());
+        if (contextEmail != null && !contextEmail.equalsIgnoreCase(pref.getEmail())) {
+            pref.setEmail(contextEmail);
+            pref = preferenceRepository.save(pref);
+        }
         return toPrefDto(pref);
     }
 
@@ -75,8 +99,15 @@ public class NotificationAppService {
         String userId = requireUserId();
         NotificationPreference pref = preferenceRepository.findById(userId)
                 .orElseGet(() -> NotificationPreference.builder().userId(userId).build());
+        String contextEmail = str(UserContextHolder.getEmail());
+        if (contextEmail != null) {
+            pref.setEmail(contextEmail);
+        }
         pref.setTransactionAlerts(request.isTransactionAlerts());
         pref.setBudgetAlerts(request.isBudgetAlerts());
+        if (request.getBudgetEmailAlerts() != null) {
+            pref.setBudgetEmailAlerts(request.getBudgetEmailAlerts());
+        }
         pref.setSplitAlerts(request.isSplitAlerts());
         pref.setSecurityAlerts(request.isSecurityAlerts());
         pref.setCurrency(request.getCurrency() != null && !request.getCurrency().isBlank() ? request.getCurrency() : "INR");
@@ -90,9 +121,13 @@ public class NotificationAppService {
         String userId = str(payload.get("userId"));
         if (userId == null) return;
         String name = str(payload.get("fullName"));
-        if (preferenceRepository.findById(userId).isEmpty()) {
-            preferenceRepository.save(NotificationPreference.builder().userId(userId).build());
+        String email = str(payload.get("email"));
+        NotificationPreference pref = preferenceRepository.findById(userId)
+                .orElseGet(() -> NotificationPreference.builder().userId(userId).build());
+        if (email != null) {
+            pref.setEmail(email);
         }
+        preferenceRepository.save(pref);
         saveNotification(
                 userId,
                 "WELCOME",
@@ -194,23 +229,44 @@ public class NotificationAppService {
     @SuppressWarnings("unchecked")
     public void handleBudgetAlert(Map<String, Object> payload) {
         String userId = str(payload.get("userId"));
-        if (userId == null || !isPreferenceEnabled(userId, PrefChannel.BUDGET)) return;
+        if (userId == null) return;
+        Optional<NotificationPreference> prefOpt = preferenceRepository.findById(userId);
+        boolean inAppEnabled = prefOpt.map(NotificationPreference::isBudgetAlerts).orElse(true);
+        if (!inAppEnabled) return;
+
         String category = str(payload.get("category"));
+        String safeCategory = category != null ? category : "Expenses";
         String month = str(payload.get("month"));
         String alertLevel = str(payload.get("alertLevel"));
         String spent = formatAmount(payload.get("spentAmount"));
         String limit = formatAmount(payload.get("limitAmount"));
-        String pct = payload.get("percentUsed") != null ? payload.get("percentUsed").toString() : "80";
+        String threshold = payload.get("thresholdPercent") != null ? payload.get("thresholdPercent").toString() : "85";
+        String pct = payload.get("percentUsed") != null ? payload.get("percentUsed").toString() : threshold;
 
         boolean exceeded = "EXCEEDED".equalsIgnoreCase(alertLevel);
         saveNotification(
                 userId,
                 "BUDGET",
-                exceeded ? "Budget Exceeded: " + category : "80%+ Budget Warning: " + category,
-                "Spent ₹" + spent + " of ₹" + limit + " (" + pct + "%) for " + category + (month != null ? " in " + month : "") + ".",
+                exceeded ? "Budget Exceeded: " + safeCategory : threshold + "%+ Budget Warning: " + safeCategory,
+                "Spent ₹" + spent + " of ₹" + limit + " (" + pct + "%) for " + safeCategory + (month != null ? " in " + month : "") + ".",
                 str(payload.get("budgetId")),
                 exceeded ? "ALERT" : "WARNING"
         );
+
+        boolean emailEnabled = prefOpt.map(p -> p.getBudgetEmailAlerts() == null || p.getBudgetEmailAlerts()).orElse(true);
+        if (!emailEnabled) return;
+
+        String recipientEmail = str(payload.get("userEmail"));
+        if (recipientEmail == null) {
+            recipientEmail = prefOpt.map(NotificationPreference::getEmail).map(this::str).orElse(null);
+        } else if (prefOpt.isPresent() && prefOpt.get().getEmail() == null) {
+            NotificationPreference pref = prefOpt.get();
+            pref.setEmail(recipientEmail);
+            preferenceRepository.save(pref);
+        }
+        if (recipientEmail != null) {
+            sendBudgetAlertEmail(recipientEmail, safeCategory, month, spent, limit, pct, threshold, exceeded);
+        }
     }
 
     @Transactional
@@ -323,9 +379,110 @@ public class NotificationAppService {
         return PreferencesDto.builder()
                 .transactionAlerts(p.isTransactionAlerts())
                 .budgetAlerts(p.isBudgetAlerts())
+                .budgetEmailAlerts(p.getBudgetEmailAlerts() == null || p.getBudgetEmailAlerts())
                 .splitAlerts(p.isSplitAlerts())
                 .securityAlerts(p.isSecurityAlerts())
                 .currency(p.getCurrency())
                 .build();
+    }
+
+    private void syncUserEmailFromContext(String userId) {
+        String email = str(UserContextHolder.getEmail());
+        if (email == null) return;
+        NotificationPreference pref = preferenceRepository.findById(userId)
+                .orElseGet(() -> NotificationPreference.builder().userId(userId).build());
+        if (!email.equalsIgnoreCase(pref.getEmail())) {
+            pref.setEmail(email);
+            preferenceRepository.save(pref);
+        }
+    }
+
+    private void sendBudgetAlertEmail(String recipientEmail, String category, String month,
+                                      String spentStr, String limitStr, String pct,
+                                      String threshold, boolean exceeded) {
+        if (mailSender == null || mailFrom == null || mailFrom.isBlank()) {
+            return;
+        }
+        try {
+            BigDecimal spentVal = parseDecimal(spentStr);
+            BigDecimal limitVal = parseDecimal(limitStr);
+            BigDecimal diff = limitVal.subtract(spentVal);
+            String remainingText = diff.compareTo(BigDecimal.ZERO) >= 0
+                    ? "Remaining budget: ₹" + diff.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                    : "Over budget by: ₹" + diff.abs().setScale(2, RoundingMode.HALF_UP).toPlainString();
+
+            String baseUrl = (frontendUrl != null && !frontendUrl.isBlank() ? frontendUrl.trim() : "http://localhost:3000")
+                    .replaceAll("/+$", "");
+            String expensesUrl = baseUrl + "/expenses";
+
+            String subject = exceeded
+                    ? "PayTrack Alert: " + category + " budget exceeded (" + pct + "%)"
+                    : "PayTrack Reminder: " + category + " spending reached " + pct + "%";
+
+            String monthLabel = month != null ? " (" + month + ")" : "";
+            String plainText = "PayTrack Budget Reminder\n\n"
+                    + "Category: " + category + monthLabel + "\n"
+                    + "Spent: ₹" + spentStr + " of ₹" + limitStr + " (" + pct + "%)\n"
+                    + "Alert threshold: " + (exceeded ? "100% exceeded" : threshold + "% reached") + "\n"
+                    + remainingText + "\n\n"
+                    + "Review your expenses and budgets: " + expensesUrl + "\n";
+
+            String badgeColor = exceeded ? "#b42318" : "#b54708";
+            String badgeBg = exceeded ? "#fef3f2" : "#fffaeb";
+            String badgeText = exceeded ? "Budget Exceeded (100%+)" : HtmlUtils.htmlEscape(threshold) + "%+ Spending Reminder";
+
+            String htmlBody = """
+                    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:28px 24px;background:#faf9f6;color:#1b1d22;">
+                      <div style="background:#ffffff;border:1px solid #e5e4df;border-radius:14px;padding:28px;">
+                        <p style="margin:0 0 12px;font-size:13px;font-weight:700;letter-spacing:.04em;color:#1b1d22;">PAYTRACK</p>
+                        <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:%s;color:%s;margin-bottom:14px;">%s</span>
+                        <h2 style="margin:0 0 10px;font-size:20px;color:#1b1d22;">%s budget update%s</h2>
+                        <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#4a4e58;">
+                          You have spent <strong>₹%s</strong> out of your <strong>₹%s</strong> monthly limit (<strong>%s%%</strong>).
+                        </p>
+                        <div style="background:#faf9f6;border:1px solid #e5e4df;border-radius:10px;padding:12px 14px;margin:0 0 20px;font-size:13px;color:#1b1d22;">
+                          %s
+                        </div>
+                        <p style="margin:0;">
+                          <a href="%s" style="display:inline-block;padding:12px 22px;background:#1b1d22;color:#ffffff;text-decoration:none;border-radius:9px;font-size:14px;font-weight:600;">View Expenses &amp; Budgets</a>
+                        </p>
+                      </div>
+                    </div>
+                    """.formatted(
+                    badgeBg,
+                    badgeColor,
+                    badgeText,
+                    HtmlUtils.htmlEscape(category),
+                    HtmlUtils.htmlEscape(monthLabel),
+                    HtmlUtils.htmlEscape(spentStr),
+                    HtmlUtils.htmlEscape(limitStr),
+                    HtmlUtils.htmlEscape(pct),
+                    HtmlUtils.htmlEscape(remainingText),
+                    HtmlUtils.htmlEscape(expensesUrl)
+            );
+
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
+            try {
+                helper.setFrom(new InternetAddress(mailFrom.trim(), "PayTrack"));
+            } catch (Exception ignored) {
+                helper.setFrom(mailFrom.trim());
+            }
+            helper.setTo(recipientEmail);
+            helper.setSubject(subject);
+            helper.setText(plainText, htmlBody);
+            mailSender.send(message);
+            log.info("Budget alert email sent to {} for category {} ({}%)", recipientEmail, category, pct);
+        } catch (Exception ex) {
+            log.error("Failed to send budget alert email to {}: {}", recipientEmail, ex.getMessage());
+        }
+    }
+
+    private BigDecimal parseDecimal(String val) {
+        try {
+            return new BigDecimal(val);
+        } catch (Exception ex) {
+            return BigDecimal.ZERO;
+        }
     }
 }
