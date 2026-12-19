@@ -1,5 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { generateQrMatrix } from "./qr";
+import { decodeQrFromImageData, generateQrMatrix } from "./qr";
+
+function renderMatrixToRgba(payload: string, scale = 4, quiet = 4) {
+  const qr = generateQrMatrix(payload);
+  const total = qr.size + quiet * 2;
+  const dim = total * scale;
+  const data = new Uint8ClampedArray(dim * dim * 4);
+  data.fill(255); // opaque white background
+  for (let r = 0; r < qr.size; r++) {
+    const row = qr.modules[r];
+    if (!row) continue;
+    for (let c = 0; c < qr.size; c++) {
+      if (!row[c]) continue;
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          const y = (r + quiet) * scale + dy;
+          const x = (c + quiet) * scale + dx;
+          const idx = (y * dim + x) * 4;
+          data[idx] = 17;
+          data[idx + 1] = 19;
+          data[idx + 2] = 24;
+        }
+      }
+    }
+  }
+  return { data, width: dim, height: dim };
+}
 
 describe("QR matrix generator", () => {
   it("generates a valid Version 4+ QR matrix with finder, timing, and dark module for UPI payloads", () => {
@@ -33,5 +59,11 @@ describe("QR matrix generator", () => {
     const qr = generateQrMatrix(longPayload);
     expect(qr.version).toBeGreaterThan(4);
     expect(qr.version).toBeLessThanOrEqual(10);
+  });
+
+  it("round-trips a PayTrack UPI payload between generateQrMatrix and decodeQrFromImageData", () => {
+    const payload = "upi://pay?pa=varun.sai@paytrack&pn=Varun Sai&am=499.00&cu=INR";
+    const { data, width, height } = renderMatrixToRgba(payload);
+    expect(decodeQrFromImageData(data, width, height)).toBe(payload);
   });
 });

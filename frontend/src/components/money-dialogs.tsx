@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Copy, Download, Lock, QrCode, Zap } from "lucide-react";
+import { AlertTriangle, Camera, Check, Copy, Download, Keyboard, Lock, QrCode, Upload, Zap } from "lucide-react";
 import { toast } from "sonner";
 
 import { Field, FormMessage, NativeSelect } from "@/components/field";
 import { QrCodeSvg } from "@/components/qr-code";
+import { QrCameraScanner } from "@/components/qr-scanner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { api, type QrGenerateResult } from "@/lib/api";
+import { decodeQrFromImageFile } from "@/lib/qr";
 import {
   BILLER_CATEGORIES,
   BILLER_CATEGORY_LABELS,
@@ -574,6 +577,10 @@ export function MyQrDialog({ open, onOpenChange }: DialogProps) {
 export function QrPayDialog({ open, onOpenChange }: DialogProps) {
   const invalidate = useInvalidateMoney();
   const { data: profile } = useQuery(profileQuery);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [inputMode, setInputMode] = useState<"camera" | "manual">("camera");
+  const [scanWarning, setScanWarning] = useState("");
+  const [uploadingQr, setUploadingQr] = useState(false);
   const [form, setForm] = useState({ qrPayload: "", amount: "", note: "", category: "OTHER" as Category, mpin: "" });
   const [verifiedReceiver, setVerifiedReceiver] = useState<string | null>(null);
   const [verifiedKycApproved, setVerifiedKycApproved] = useState(true);
@@ -589,6 +596,8 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
 
   useEffect(() => {
     if (open) {
+      setInputMode("camera");
+      setScanWarning("");
       setForm({ qrPayload: "", amount: "", note: "", category: "OTHER", mpin: "" });
       setVerifiedReceiver(null);
       setVerifiedKycApproved(true);
@@ -598,6 +607,23 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
       setIdempotencyKey(crypto.randomUUID());
     }
   }, [open]);
+
+  const handleScannedPayload = (rawPayload: string) => {
+    const trimmed = rawPayload.trim();
+    const detected = parseUpiQrPayload(trimmed);
+    if (!detected || !detected.upiId.endsWith("@paytrack")) {
+      setScanWarning("Scanned QR is not a PayTrack payment code (expected upi://pay?pa=...@paytrack).");
+      return;
+    }
+    setScanWarning("");
+    setError("");
+    setForm((prev) => ({ ...prev, qrPayload: trimmed }));
+    setInputMode("manual");
+    toast.success("QR code scanned");
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(50);
+    }
+  };
 
   useEffect(() => {
     if (!parsed) {
@@ -680,23 +706,122 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[90vh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <QrCode className="h-4 w-4" aria-hidden="true" />
             Pay via UPI QR
           </DialogTitle>
-          <DialogDescription>Paste a PayTrack upi://pay?... link to pay instantly.</DialogDescription>
+          <DialogDescription>
+            {inputMode === "camera"
+              ? "Scan a PayTrack QR code using your camera or upload a QR image."
+              : "Review the scanned PayTrack QR or paste/upload a QR payment link."}
+          </DialogDescription>
         </DialogHeader>
+
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-surface p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setScanWarning("");
+              setInputMode("camera");
+            }}
+            className={cn(
+              "flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition",
+              inputMode === "camera"
+                ? "bg-card text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+            Scan Camera
+          </button>
+          <button
+            type="button"
+            onClick={() => setInputMode("manual")}
+            className={cn(
+              "flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition",
+              inputMode === "manual"
+                ? "bg-card text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+            Paste / Upload
+          </button>
+        </div>
+
+        {inputMode === "camera" ? (
+          <QrCameraScanner
+            active={open && inputMode === "camera"}
+            onScan={handleScannedPayload}
+            warning={scanWarning}
+            onSwitchToManual={() => setInputMode("manual")}
+          />
+        ) : (
         <form onSubmit={submit} className="space-y-4">
           <div>
-            <Field
-              label="QR Payload"
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="qr-payload-input" className="text-[13px] font-medium text-muted-foreground">
+                QR Payload
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={uploadInputRef}
+                  type="file"
+                  accept="image/*,.svg"
+                  className="hidden"
+                  aria-label="Upload QR code image"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setUploadingQr(true);
+                    setError("");
+                    try {
+                      const decoded = await decodeQrFromImageFile(file);
+                      handleScannedPayload(decoded);
+                      const check = parseUpiQrPayload(decoded);
+                      if (!check || !check.upiId.endsWith("@paytrack")) {
+                        setError("Selected image is not a valid PayTrack QR code");
+                      }
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Could not read QR from image");
+                    } finally {
+                      setUploadingQr(false);
+                    }
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  loading={uploadingQr}
+                  onClick={() => uploadInputRef.current?.click()}
+                >
+                  <Upload className="h-3 w-3" /> Upload image
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => {
+                    setScanWarning("");
+                    setInputMode("camera");
+                  }}
+                >
+                  <Camera className="h-3 w-3" /> {form.qrPayload ? "Rescan" : "Camera"}
+                </Button>
+              </div>
+            </div>
+            <Input
+              id="qr-payload-input"
               value={form.qrPayload}
               onChange={(e) => setForm({ ...form, qrPayload: e.target.value })}
               placeholder="upi://pay?pa=alice.sharma@paytrack&pn=Alice Sharma&am=250.00&cu=INR"
               required
-              autoFocus
             />
             {lookupLoading && <p className="mt-1 text-xs text-muted-foreground">Verifying QR recipient...</p>}
             {parsed && verifiedReceiver && (
@@ -762,6 +887,7 @@ export function QrPayDialog({ open, onOpenChange }: DialogProps) {
             </Button>
           </div>
         </form>
+        )}
       </DialogContent>
     </Dialog>
   );

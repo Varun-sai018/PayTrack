@@ -1,7 +1,11 @@
 /**
- * Standards-compliant ISO/IEC 18004 Byte-mode QR Code matrix generator (Versions 1-10, ECC Level M).
- * Zero external dependencies — deterministic in both SSR and browser environments.
+ * Standards-compliant ISO/IEC 18004 Byte-mode QR Code matrix generator (Versions 1-10, ECC Level M)
+ * plus RGBA ImageData QR decoder powered by jsQR.
  */
+import jsQR from "jsqr";
+
+const jsQrFn: typeof jsQR =
+  typeof jsQR === "function" ? jsQR : (jsQR as unknown as { default: typeof jsQR }).default;
 
 export interface QrMatrix {
   version: number;
@@ -418,4 +422,56 @@ export function generateQrMatrix(value: string): QrMatrix {
   }
 
   return { version: spec.version, size, modules: bestGrid.toBooleanMatrix() };
+}
+
+/** Decodes a QR payload from an RGBA pixel buffer (supports light and inverted dark-mode QRs). */
+export function decodeQrFromImageData(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): string | null {
+  if (width <= 0 || height <= 0 || data.length < width * height * 4) return null;
+  const result = jsQrFn(data, width, height, { inversionAttempts: "attemptBoth" });
+  const text = result?.data?.trim();
+  return text ? text : null;
+}
+
+/** Decodes a QR code from a user-selected image file (PNG, JPG, WebP, or downloaded PayTrack SVG). */
+export async function decodeQrFromImageFile(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Could not load the selected image"));
+      image.src = objectUrl;
+    });
+
+    const natW = img.naturalWidth || img.width || 320;
+    const natH = img.naturalHeight || img.height || 320;
+    const maxDim = Math.max(natW, natH);
+    const scale = maxDim < 400 ? Math.min(4, 480 / maxDim) : maxDim > 1024 ? 1024 / maxDim : 1;
+    const width = Math.max(1, Math.round(natW * scale));
+    const height = Math.max(1, Math.round(natH * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Canvas image decoding is unavailable in this browser");
+
+    // Paint white behind SVGs/transparent PNGs before drawing so dark modules keep clean contrast.
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const decoded = decodeQrFromImageData(imageData.data, width, height);
+    if (!decoded) {
+      throw new Error("No QR code detected in that image. Try a clearer crop or paste the QR link.");
+    }
+    return decoded;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
